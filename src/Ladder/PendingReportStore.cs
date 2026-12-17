@@ -28,10 +28,15 @@ namespace PeakCSR
             public int LevelIndex;
             public int Ascent;
             public int Format;
+            public int Playstyle;
             public int Route;
+            // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知)
+            public int SeedType = -1;
             public long DurationMs;
             public float MyProgress;
             public float OppProgress;
+            public bool SelfEnteredNadir;
+            public bool OppEnteredNadir;
             public bool IsVoid;
             public string VoidReason = "";
             public int Attempts;

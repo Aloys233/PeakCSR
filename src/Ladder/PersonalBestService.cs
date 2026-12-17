@@ -107,60 +107,22 @@ namespace PeakCSR
             if (!data.IsRatedMatch) return 0;
 
             long achievedAt = ResolveAchievedAt(data);
-            int refreshed = 0;
 
-            // ---- 整局 PB (仅在自己真的登顶完赛时才算) ----
-            // 判据必须是 SelfSummited, 不能只看 IWon
-            bool summited = data.IWon && data.SelfSummited && data.MyTotalMs > 0;
-            // 整局用时不过物理下限, 一律拒绝落盘
-            if (summited && !IsRunTimePlausibleForData(data, data.MyTotalMs))
+            // 候选投影统一走 PbProjector (与历史重扫同口径)
+            bool dirtyRun;
+            List<PersonalBest> candidates = PbProjector.Project(data, achievedAt, out dirtyRun);
+            if (dirtyRun)
             {
                 PcsrLog.LogWarning("[PeakCSR] 整局用时 " + data.MyTotalMs + "ms 未达物理下限 ("
-                    + data.Format + " 天阶" + data.Ascent + ")，本局 PB 与赛段全部丢弃。");
+                    + data.Format + " 天阶" + data.Ascent + " 玩法=" + data.Playstyle
+                    + ")，本局 PB 与赛段全部丢弃。");
                 return 0;
             }
-            if (summited)
+
+            int refreshed = 0;
+            for (int i = 0; i < candidates.Count; i++)
             {
-                refreshed += Upsert(BuildAllPeakPb(data, achievedAt));
-                refreshed += Upsert(BuildSprintPb(data, achievedAt));
-                refreshed += Upsert(BuildAscentPb(data, achievedAt));
-            }
-
-            if (data.Splits != null)
-            {
-                for (int i = 0; i < data.Splits.Count; i++)
-                {
-                    CsrSplitRow row = data.Splits[i];
-                    if (row == null || !row.MyReached) continue;
-                    // 估算时间精度不足, 不进 PB
-                    if (row.MyEstimated) continue;
-
-                    int biome = ResolveBiomeFromSegmentKey(row.Key);
-                    if (biome < 0) continue;
-                    // 顶峰不单独成段, 采集侧直接跳过
-                    if (!BptCalculator.IsCollectibleSegmentBiome(biome)) continue;
-
-                    // 单段净用时; 首段没有上一段, 用累计值
-                    long segMs = i == 0 ? row.MyMs : row.MySegMs;
-                    if (segMs <= 0) continue;
-                    // 赛段与整局共用同一套区间判定 (下限 1 分钟, 上限 6 小时)
-                    if (!PersonalBestLedger.IsRunTimePlausible(PbKey.BiomeSegment(biome), segMs)) continue;
-
-                    // 赛段平均完成时间不要求胜负或完赛, 有有效到达数据就计入,
-                    // 所以原料挂在 PB 条目上一起写入, 不单独再走一遍判定
-                    refreshed += Upsert(new PersonalBest
-                    {
-                        Key = PbKey.BiomeSegment(biome),
-                        TimeMs = segMs,
-                        LevelIndex = data.LevelIndex,
-                        Seed = data.Seed,
-                        Ascent = data.Ascent,
-                        Format = data.Format,
-                        AchievedAtMs = achievedAt,
-                        Finishes = 1,
-                        TotalMs = segMs
-                    });
-                }
+                refreshed += Upsert(candidates[i]);
             }
 
             // 判据是 _dirty 而不是 refreshed: 只累加平均样本的局刷新数是 0,
@@ -176,69 +138,6 @@ namespace PeakCSR
             return refreshed;
         }
 
-        // 战报快照里的整局成绩该用哪一档下限
-        private static bool IsRunTimePlausibleForData(CsrPostMatchData data, long timeMs)
-        {
-            if (data == null || timeMs <= 0) return false;
-            PcsrRuleFormat format = data.Format;
-            if (format == PcsrRuleFormat.StandardAllPeak)
-            {
-                return PersonalBestLedger.IsRunTimePlausible(PbKey.AllPeak, timeMs);
-            }
-            if (format == PcsrRuleFormat.HardcoreAscent4)
-            {
-                return PersonalBestLedger.IsRunTimePlausible(PbKey.Ascent(data.Ascent), timeMs);
-            }
-            if (format == PcsrRuleFormat.BiomeSprint)
-            {
-                return PersonalBestLedger.IsRunTimePlausible(PbKey.SprintBiome(0), timeMs);
-            }
-            // 未知赛制: 至少过通用下限
-            return PersonalBestLedger.IsRunTimePlausible(PbKey.AllPeak, timeMs);
-        }
-
-        // 全山标准 PB: 只认"标准赛制 + 非天阶难度"
-        private PersonalBest BuildAllPeakPb(CsrPostMatchData data, long achievedAt)
-        {
-            if (data.Format != PcsrRuleFormat.StandardAllPeak) return null;
-            if (data.Ascent > 0) return null;
-            return MakeRunPb(PbKey.AllPeak, data.MyTotalMs, data, achievedAt);
-        }
-
-        // 单群系冲刺 PB: 整局只有一个赛段, 群系由地图签名首字符决定
-        private PersonalBest BuildSprintPb(CsrPostMatchData data, long achievedAt)
-        {
-            if (data.Format != PcsrRuleFormat.BiomeSprint) return null;
-            int biome = ResolveSprintBiome(data);
-            if (biome < 0) return null;
-            return MakeRunPb(PbKey.SprintBiome(biome), data.MyTotalMs, data, achievedAt);
-        }
-
-        // 天阶 PB: 仅高难天阶模式, 按天阶号细分
-        private PersonalBest BuildAscentPb(CsrPostMatchData data, long achievedAt)
-        {
-            if (data.Format != PcsrRuleFormat.HardcoreAscent4) return null;
-            int ascent = data.Ascent;
-            if (ascent < 1) return null;
-            return MakeRunPb(PbKey.Ascent(ascent), data.MyTotalMs, data, achievedAt);
-        }
-
-        private static PersonalBest MakeRunPb(PbKey key, long timeMs, CsrPostMatchData data, long achievedAt)
-        {
-            return new PersonalBest
-            {
-                Key = key,
-                TimeMs = timeMs,
-                LevelIndex = data.LevelIndex,
-                Seed = data.Seed,
-                Ascent = data.Ascent,
-                Format = data.Format,
-                AchievedAtMs = achievedAt,
-                // 一条整局 PB 就是一次胜局完赛样本, 由 Upsert 累加进平均用时原料
-                Finishes = 1,
-                TotalMs = timeMs
-            };
-        }
 
         // 只补达成时间, 不动成绩 (重扫专用)
         private bool BackfillAchievedAt(PbKey key, long timeMs, long achievedAtMs)
@@ -311,6 +210,7 @@ namespace PeakCSR
             PbBreakage item = new PbBreakage
             {
                 Key = pb.Key,
+                Playstyle = pb.Key.Playstyle,
                 OldTimeMs = oldMs,
                 NewTimeMs = pb.TimeMs,
                 BiomeIndex = ResolveBreakageBiome(pb.Key),
@@ -347,33 +247,6 @@ namespace PeakCSR
             return copy;
         }
 
-        // 冲刺局的群系归属
-        private static int ResolveSprintBiome(CsrPostMatchData data)
-        {
-            if (data.Splits != null)
-            {
-                for (int i = 0; i < data.Splits.Count; i++)
-                {
-                    CsrSplitRow row = data.Splits[i];
-                    if (row == null || !row.MyReached) continue;
-                    int biome = ResolveBiomeFromSegmentKey(row.Key);
-                    if (biome >= 0) return biome;
-                }
-            }
-
-            if (data.Route > 0)
-            {
-                // 原始签名: 显示签名会把非首位的 'S' 改写成 'G'
-                string sig = MapCatalogHelper.RawBiomeSignature(data.LevelIndex);
-                int idx = data.Route - 1;
-                if (!string.IsNullOrEmpty(sig) && idx >= 0 && idx < sig.Length)
-                {
-                    int biome = PcsrBiomes.IndexOfSig(sig[idx]);
-                    if (biome >= 0) return biome;
-                }
-            }
-            return -1;
-        }
 
         // 段名 -> 群系索引 (段名真值就是群系英文名)
         //
@@ -430,23 +303,23 @@ namespace PeakCSR
 
                 // 达成时间按这一局真实发生的时刻写回, 不能统一成"扫描时的当前时间"
                 long achievedAt = ResolveAchievedAt(data);
-                // 与实时采集同口径: 必须是"我方登顶完赛"且过物理下限才算有效成绩
-                // 用时不过门槛的局整局跳过
-                bool runSummited = data.IWon && data.SelfSummited && data.MyTotalMs > 0;
-                if (runSummited && !IsRunTimePlausibleForData(data, data.MyTotalMs))
+
+                // 候选投影与实时采集同口径
+                bool dirtyRun;
+                List<PersonalBest> candidates = PbProjector.Project(data, achievedAt, out dirtyRun);
+                if (dirtyRun)
                 {
                     dirtyRuns++;
                     continue;
                 }
-                if (runSummited)
+                if (PbProjector.IsSummitedRun(data)) summitedCount++;
+                for (int c = 0; c < candidates.Count; c++)
                 {
-                    summitedCount++;
-                    // 整局样本随 PB 一起累加 (MakeRunPb 已带 Finishes=1 / TotalMs)
-                    UpsertRunPb(scanned, BuildAllPeakPb(data, achievedAt), ref refreshed, ref timeBackfill);
-                    UpsertRunPb(scanned, BuildSprintPb(data, achievedAt), ref refreshed, ref timeBackfill);
-                    UpsertRunPb(scanned, BuildAscentPb(data, achievedAt), ref refreshed, ref timeBackfill);
+                    PersonalBest candidate = candidates[c];
+                    if (candidate == null) continue;
+                    if (candidate.Key.Category == PbCategory.BiomeSegment) segRowCount++;
+                    UpsertRunPb(scanned, candidate, ref refreshed, ref timeBackfill);
                 }
-                RescanSegments(scanned, data, achievedAt, ref segRowCount, ref refreshed, ref timeBackfill);
             }
 
             // 合并回实时台账: 最快值仍走"更优才覆盖", 样本只增不减
@@ -486,48 +359,6 @@ namespace PeakCSR
                 return;
             }
             if (BackfillAchievedAt(pb.Key, pb.TimeMs, pb.AchievedAtMs)) timeBackfill++;
-        }
-
-        // 赛段 PB 重扫: 用段名真值定位群系, 完全不依赖索引
-        // 过滤口径必须与实时采集 ObservePostMatch 一致, 否则估算值会污染台账
-        private void RescanSegments(PersonalBestLedger target, CsrPostMatchData data, long achievedAt,
-            ref int validRowCount, ref int refreshed, ref int timeBackfill)
-        {
-            if (data.Splits == null) return;
-            for (int i = 0; i < data.Splits.Count; i++)
-            {
-                CsrSplitRow row = data.Splits[i];
-                if (row == null) continue;
-                if (!row.MyReached) continue;
-                // 估算时间精度不足, 不进 PB (与实时采集一致)
-                if (row.MyEstimated) continue;
-                // 归档里 Reached=false 的行其 SegMs 也是 0, 用用时判定兜底
-                if (row.MySegMs <= 0 && row.MyMs <= 0) continue;
-
-                int biome = ResolveBiomeFromSegmentKey(row.Key);
-                if (biome < 0) continue;
-                if (!BptCalculator.IsCollectibleSegmentBiome(biome)) continue;
-
-                long segMs = row.MySegMs > 0 ? row.MySegMs : (i == 0 ? row.MyMs : 0L);
-                if (segMs <= 0) continue;
-                // 与实时采集同口径: 赛段同样要过 1 分钟下限
-                if (!PersonalBestLedger.IsRunTimePlausible(PbKey.BiomeSegment(biome), segMs)) continue;
-                validRowCount++;
-
-                // 赛段平均完成时间不要求胜负或完赛, 有有效数据就计入, 样本随 PB 一起累加
-                UpsertRunPb(target, new PersonalBest
-                {
-                    Key = PbKey.BiomeSegment(biome),
-                    TimeMs = segMs,
-                    LevelIndex = data.LevelIndex,
-                    Seed = data.Seed,
-                    Ascent = data.Ascent,
-                    Format = data.Format,
-                    AchievedAtMs = achievedAt,
-                    Finishes = 1,
-                    TotalMs = segMs
-                }, ref refreshed, ref timeBackfill);
-            }
         }
 
         // ===== 云端同步支持 =====

@@ -12,14 +12,16 @@ namespace PeakCSR
     //   - 存档损坏时不应该连累分数, 反之亦然
     public sealed class LocalPbStore
     {
-        // PB 不做跨版本迁移: 版本号不符时整份忽略并重新积累, 避免读到脏数据
-        private const int CurrentVersion = 1;
+        // v2 新增玩法维度; v1 存档仍可读, 缺失字段按标准玩法处理
+        private const int CurrentVersion = 2;
+        private const int MinSupportedVersion = 1;
         private const string FileName = "personal_best.json";
 
         private sealed class EntryDto
         {
             [JsonProperty("c")] public int Category;
             [JsonProperty("k")] public int SubKey;
+            [JsonProperty("ps")] public int Playstyle;
             [JsonProperty("ms")] public long TimeMs;
             [JsonProperty("lv")] public int LevelIndex;
             [JsonProperty("sd")] public int Seed;
@@ -50,7 +52,7 @@ namespace PeakCSR
                 string path = SavePath;
                 if (!File.Exists(path)) return result;
                 FileDto dto = JsonConvert.DeserializeObject<FileDto>(File.ReadAllText(path));
-                if (dto == null || dto.Version != CurrentVersion || dto.Pending == null) return result;
+                if (dto == null || dto.Version < MinSupportedVersion || dto.Version > CurrentVersion || dto.Pending == null) return result;
                 for (int i = 0; i < dto.Pending.Count; i++)
                 {
                     PersonalBest pb = FromDto(dto.Pending[i]);
@@ -76,7 +78,7 @@ namespace PeakCSR
             if (e == null || (e.TimeMs <= 0 && e.Finishes <= 0)) return null;
             return new PersonalBest
             {
-                Key = new PbKey((PbCategory)e.Category, e.SubKey),
+                Key = new PbKey((PbCategory)e.Category, e.SubKey, Playstyles.FromInt(e.Playstyle)),
                 TimeMs = e.TimeMs,
                 LevelIndex = e.LevelIndex,
                 Seed = e.Seed,
@@ -96,6 +98,7 @@ namespace PeakCSR
             {
                 Category = (int)pb.Key.Category,
                 SubKey = pb.Key.SubKey,
+                Playstyle = (int)pb.Key.Playstyle,
                 TimeMs = pb.TimeMs,
                 LevelIndex = pb.LevelIndex,
                 Seed = pb.Seed,
@@ -118,10 +121,10 @@ namespace PeakCSR
                 if (!File.Exists(path)) return 0;
                 FileDto dto = JsonConvert.DeserializeObject<FileDto>(File.ReadAllText(path));
                 if (dto == null || dto.Entries == null) return 0;
-                if (dto.Version != CurrentVersion)
+                if (dto.Version < MinSupportedVersion || dto.Version > CurrentVersion)
                 {
-                    PcsrLog.LogWarning("[PeakCSR] PB 存档版本为 " + dto.Version + " (期望 "
-                        + CurrentVersion + ")，按空台账重建。");
+                    PcsrLog.LogWarning("[PeakCSR] PB 存档版本为 " + dto.Version + " (支持 "
+                        + MinSupportedVersion + ".." + CurrentVersion + ")，按空台账重建。");
                     return 0;
                 }
                 for (int i = 0; i < dto.Entries.Count; i++)

@@ -128,10 +128,10 @@ export async function handleAdmin(request, body, env) {
     if (loseWeight > 0.01 && loseBase > -1) loseBase = -1;
 
     const winBonus =
-      winWeight > 0.01 ? computeProgressModifier(1.0, winProg, loseProg, format, ascent, winIsPlacement, winWeight) : 0;
+      winWeight > 0.01 ? computeProgressModifier(1.0, winProg, loseProg, format, ascent, winIsPlacement, winWeight, w.elo) : 0;
     const loseBonus =
       loseWeight > 0.01
-        ? computeProgressModifier(0.0, loseProg, winProg, format, ascent, loseIsPlacement, loseWeight)
+        ? computeProgressModifier(0.0, loseProg, winProg, format, ascent, loseIsPlacement, loseWeight, l.elo)
         : 0;
 
     let winDelta = winBase + winBonus;
@@ -626,6 +626,10 @@ export async function handleAdmin(request, body, env) {
         Date.now(),
         winSplits,
         loseSplits,
+        row.playstyle || 0,
+        row.seed_type === undefined || row.seed_type === null ? -1 : row.seed_type,
+        !!row.winner_entered_nadir,
+        !!row.loser_entered_nadir,
       );
     } catch (err) {
       // 作废行已删, 失败必须放回去, 否则这局会从历史里彻底消失
@@ -634,8 +638,8 @@ export async function handleAdmin(request, body, env) {
          (match_key, invite_code, seed, winner_steam_id, loser_steam_id, winner_delta, loser_delta,
           win_elo_before, win_elo_after, lose_elo_before, lose_elo_after,
           win_streak_before, lose_streak_before, level_index, ascent, format, route,
-          duration_ms, winner_progress, loser_progress, verify_method, is_void, settled_at)
-         VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          duration_ms, winner_progress, loser_progress, verify_method, is_void, settled_at, seed_type)
+         VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
         .bind(
           key,
@@ -656,6 +660,7 @@ export async function handleAdmin(request, body, env) {
           Number(row.loser_progress) || 0,
           row.verify_method,
           row.settled_at,
+          row.seed_type === undefined || row.seed_type === null ? -1 : row.seed_type,
         )
         .run();
       return jsonResp({ ok: false, error: "Settlement failed: " + (err && err.message ? err.message : err) }, 500);
@@ -847,14 +852,85 @@ export async function handleAdmin(request, body, env) {
     return jsonResp({ ok: true, status: "deleted", deleted }, 200);
   }
 
+  // 管理员直接覆盖某条 PB
+  if (action === "set-pb") {
+    const steamId = String(body.steamId || "").trim();
+    const category = parseInt(body.category, 10);
+    const subKey = parseInt(body.subKey, 10);
+    const playstyleRaw = body.playstyle === undefined ? 0 : parseInt(body.playstyle, 10);
+    const timeMs = parseInt(body.timeMs, 10);
+    if (!steamId || isNaN(category) || isNaN(subKey) || !Number.isFinite(timeMs)) {
+      return jsonResp({ ok: false, error: "Missing steamId/category/subKey/timeMs" }, 400);
+    }
+    const playstyle = Number.isFinite(playstyleRaw) ? playstyleRaw : 0;
+    if (category < 0 || category > 3 || subKey < 0 || subKey > 15 || playstyle < 0 || playstyle > 2) {
+      return jsonResp({ ok: false, error: "Invalid category/subKey/playstyle" }, 400);
+    }
+    const minMs = category === 0 ? MIN_ALLPEAK_MS : category === 1 ? MIN_ASCENT_MS : MIN_TIME_MS;
+    const maxMs = 6 * 60 * 60 * 1000;
+    if (timeMs < minMs || timeMs > maxMs) {
+      return jsonResp({ ok: false, error: "timeMs out of plausible range", minMs, maxMs }, 400);
+    }
+
+    const levelIndex = parseInt(body.levelIndex, 10) || 0;
+    const seed = parseInt(body.seed, 10) || 0;
+    const ascent = parseInt(body.ascent, 10) || 0;
+    const format = parseInt(body.format, 10) || 0;
+    const achievedAt = parseInt(body.achievedAt, 10) || now;
+    const finishes = Math.max(0, parseInt(body.finishes, 10) || 0);
+    const totalMs = Math.max(0, parseInt(body.totalMs, 10) || 0);
+
+    const before = await env.DB.prepare(
+      "SELECT time_ms FROM player_pbs WHERE steam_id = ? AND category = ? AND sub_key = ? AND playstyle = ?",
+    )
+      .bind(steamId, category, subKey, playstyle)
+      .first();
+
+    await env.DB.prepare(
+      `INSERT INTO player_pbs
+         (steam_id, category, sub_key, playstyle, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(steam_id, category, sub_key, playstyle) DO UPDATE SET
+         time_ms = excluded.time_ms,
+         level_index = excluded.level_index,
+         seed = excluded.seed,
+         ascent = excluded.ascent,
+         format = excluded.format,
+         achieved_at = excluded.achieved_at,
+         finishes = CASE WHEN excluded.finishes > 0 THEN excluded.finishes ELSE player_pbs.finishes END,
+         total_ms = CASE WHEN excluded.finishes > 0 THEN excluded.total_ms ELSE player_pbs.total_ms END`,
+    )
+      .bind(steamId, category, subKey, playstyle, timeMs, levelIndex, seed, ascent, format, achievedAt, finishes, totalMs)
+      .run();
+
+    await audit(
+      env,
+      action,
+      JSON.stringify({
+        steamId,
+        category,
+        subKey,
+        playstyle,
+        beforeMs: before ? before.time_ms : 0,
+        afterMs: timeMs,
+      }),
+      note,
+      now,
+    );
+    return jsonResp(
+      { ok: true, status: "updated", steamId, category, subKey, playstyle, timeMs, beforeMs: before ? before.time_ms : 0 },
+      200,
+    );
+  }
+
   if (action === "purge-bad-pbs") {
     // 清理历史缺陷遗留的脏 PB。
     //   category 0 = 全山, 5 分钟以内不可能是真成绩
     //   category 1 = 天阶, 同口径 5 分钟
     //   category 2 = 冲刺, 1 分钟
     //   category 3 = 赛段, 1 分钟
-    // 只删"低于物理下限"的记录; 有能力的玩家真打出来的快成绩不会被误删。
-    // steamId 可选: 传了就只清这个人, 不传则全服扫描。
+    // 只删"低于物理下限"的记录; 有能力的玩家真打出来的快成绩不会被误删
+    // steamId 可选: 传了就只清这个人, 不传则全服扫描
     const steamId = String(body.steamId || "").trim();
     const floorClause =
       `((category = 0 AND time_ms < ?) OR (category = 1 AND time_ms < ?)` +

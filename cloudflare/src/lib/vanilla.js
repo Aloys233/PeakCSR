@@ -96,8 +96,9 @@ function toBool(v) {
 }
 
 // PCSR 房间身份的云端判定
-const PCSR_MAGIC_BASE = 90000;
-const PCSR_MAGIC_SPAN = 60;
+// 新基址 150000, 区间 180: 3 玩法 x 2 计分 x 3 赛制 x 10 天阶
+const PCSR_MAGIC_BASE = 150000;
+const PCSR_MAGIC_SPAN = 180;
 
 export function isPcsrMagicAutoEndMs(v) {
   const n = Number(v);

@@ -25,7 +25,7 @@ let _aggCache = null;
 let _aggCachedAt = 0;
 let _aggDirty = false;
 
-const PHASES = { queued: "waiting", active: "active" };
+const PHASES = { queued: "waiting", active: "active", spectating: "spectating" };
 
 function roundBucket(ms) {
   return Math.floor(ms / SNAPSHOT_BUCKET_MS) * SNAPSHOT_BUCKET_MS;
@@ -65,10 +65,10 @@ async function loadAggregate(env, now) {
 
   const since = now - PRESENCE_TTL_MS;
   const res = await env.DB.prepare(
-    `SELECT phase, format, ascent, COUNT(*) AS c
+    `SELECT phase, format, ascent, playstyle, COUNT(*) AS c
        FROM presence
       WHERE last_seen >= ?
-      GROUP BY phase, format, ascent`,
+      GROUP BY phase, format, ascent, playstyle`,
   )
     .bind(since)
     .all();
@@ -76,7 +76,8 @@ async function loadAggregate(env, now) {
   const rows = (res && res.results) || [];
   let waiting = 0;
   let active = 0;
-  // key = format|ascent
+  let spectating = 0;
+  // key = format|playstyle|ascent (玩法维度的队列玩家也要分开统计)
   const cells = new Map();
   const formats = new Map();
 
@@ -86,16 +87,23 @@ async function loadAggregate(env, now) {
     const phase = String(row.phase || "");
     const bucket = PHASES[phase];
     if (!bucket) continue;
+
+    if (bucket === "spectating") {
+      spectating += count;
+      continue;
+    }
+
     const format = Number(row.format);
     const ascent = Number(row.ascent);
+    const playstyle = Number(row.playstyle) || 0;
 
     if (bucket === "waiting") waiting += count;
     else active += count;
 
-    const key = format + "|" + ascent;
+    const key = format + "|" + playstyle + "|" + ascent;
     let cell = cells.get(key);
     if (!cell) {
-      cell = { format, ascent, waiting: 0, active: 0 };
+      cell = { format, ascent, playstyle, waiting: 0, active: 0 };
       cells.set(key, cell);
     }
     cell[bucket] += count;
@@ -112,20 +120,22 @@ async function loadAggregate(env, now) {
     .map((c) => ({
       format: c.format,
       ascent: c.ascent,
+      playstyle: c.playstyle,
       waiting: c.waiting,
       active: c.active,
       players: c.waiting + c.active,
     }))
-    .sort((a, b) => a.format - b.format || a.ascent - b.ascent);
+    .sort((a, b) => a.format - b.format || a.playstyle - b.playstyle || a.ascent - b.ascent);
 
   const byFormat = Array.from(formats.values())
     .map((f) => ({ format: f.format, waiting: f.waiting, active: f.active, players: f.waiting + f.active }))
     .sort((a, b) => a.format - b.format);
 
   _aggCache = {
-    online: waiting + active,
+    online: waiting + active + spectating,
     waiting,
     active,
+    spectating,
     byFormat,
     ascents,
     generatedAt: now,
@@ -140,6 +150,7 @@ function statsPayload(agg, now) {
     online: agg.online,
     waiting: agg.waiting,
     active: agg.active,
+    spectating: agg.spectating,
     byFormat: agg.byFormat,
     ascents: agg.ascents,
     refreshedAt: now,
@@ -163,23 +174,25 @@ export async function handlePresencePost(body, env) {
     const phase = String(body.phase || "");
     const bucket = PHASES[phase];
     if (!bucket) throw new HttpError(400, "Invalid phase");
-    // 赛制 -1..2, 天阶 -1..8: 与客户端 AscentBounds 一致, 越界视为脏数据直接夹紧
+    // 赛制 -1..2, 天阶 -1..8, 玩法 0..2: 与客户端保持一致, 越界视为脏数据直接夹紧
     const format = clampInt(body.format, -1, 2, -1);
     const ascent = clampInt(body.ascent, -1, 8, -1);
+    const playstyle = clampInt(body.playstyle, 0, 2, 0);
     const roomCode = normalizeRoomCode(body.roomCode);
 
     await env.DB.prepare(
-      `INSERT INTO presence (steam_id, format, ascent, phase, room_code, client_ver, first_seen, last_seen)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO presence (steam_id, format, ascent, playstyle, phase, room_code, client_ver, first_seen, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(steam_id) DO UPDATE SET
          format = excluded.format,
          ascent = excluded.ascent,
+         playstyle = excluded.playstyle,
          phase = excluded.phase,
          room_code = excluded.room_code,
          client_ver = excluded.client_ver,
          last_seen = excluded.last_seen`,
     )
-      .bind(steamId, format, ascent, phase, roomCode, clientVer, now, now)
+      .bind(steamId, format, ascent, playstyle, phase, roomCode, clientVer, now, now)
       .run();
   }
 
@@ -246,6 +259,7 @@ export async function handlePresenceTrend(url, env) {
       online: Number(row.online) || 0,
       waiting: Number(row.waiting) || 0,
       active: Number(row.active) || 0,
+      spectating: Number(detail && detail.spectating) || 0,
       byFormat: (detail && detail.byFormat) || [],
     };
   });
@@ -278,7 +292,7 @@ export async function handlePresenceScheduled(env) {
       agg.online,
       agg.waiting,
       agg.active,
-      JSON.stringify({ byFormat: agg.byFormat, ascents: agg.ascents }),
+      JSON.stringify({ byFormat: agg.byFormat, ascents: agg.ascents, spectating: agg.spectating }),
     )
     .run();
 

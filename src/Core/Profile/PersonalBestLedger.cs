@@ -23,6 +23,20 @@ namespace PeakCSR
 
         public IReadOnlyDictionary<PbKey, PersonalBest> All { get { return _map; } }
 
+        // 某个玩法下的有效条目数 (有最快值或平均样本)
+        public int CountForPlaystyle(PcsrPlaystyle playstyle)
+        {
+            int n = 0;
+            foreach (KeyValuePair<PbKey, PersonalBest> kv in _map)
+            {
+                if (kv.Key.Playstyle != playstyle) continue;
+                PersonalBest pb = kv.Value;
+                if (pb == null) continue;
+                if (pb.IsValid || pb.Finishes > 0) n++;
+            }
+            return n;
+        }
+
         public bool TryGet(PbKey key, out PersonalBest pb)
         {
             return _map.TryGetValue(key, out pb);

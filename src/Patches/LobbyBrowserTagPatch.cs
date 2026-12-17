@@ -40,13 +40,14 @@ namespace PeakCSR
                 PcsrRuleFormat format;
                 int ascent;
                 bool rated;
-                RoomMagicCodec.ParseMagicAutoEndMs(entry.AutoEndMs, out format, out ascent, out rated);
+                PcsrPlaystyle playstyle;
+                RoomMagicCodec.ParseMagicAutoEndMs(entry.AutoEndMs, out format, out ascent, out rated, out playstyle);
 
                 object titleObj = _rowTitle.GetValue(row);
                 if (titleObj != null)
                 {
                     // Title 是 TextMeshProUGUI, richText=false, 只能写纯文本
-                    SetPlainText(titleObj, BuildTitle(entry, format, ascent));
+                    SetPlainText(titleObj, BuildTitle(entry, format, ascent, playstyle));
                 }
 
                 object detailObj = _rowDetail.GetValue(row);
@@ -99,12 +100,15 @@ namespace PeakCSR
             }
         }
 
-        // 标题: 赛制短名 · 难度短名 · 房主名
+        // 标题: [玩法 ·] 赛制短名 · 难度短名 · 房主名
         // 房主名刻意放最后: 超宽时被省略的是它, 赛制与难度永远可见
-        private static string BuildTitle(RaceLobbyEntry entry, PcsrRuleFormat format, int ascent)
+        private static string BuildTitle(RaceLobbyEntry entry, PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle)
         {
             string host = string.IsNullOrEmpty(entry.HostName) ? "?" : entry.HostName;
-            return ShortFormatName(format) + " · " + MatchNaming.GetAscentShortName(ascent) + " · " + host;
+            string playPrefix = playstyle == PcsrPlaystyle.PureBody
+                ? (CsrLoc.T("playstyle.short.purebody") + " · ")
+                : "";
+            return playPrefix + ShortFormatName(format) + " · " + MatchNaming.GetAscentShortName(ascent) + " · " + host;
         }
 
         // 详情行: 完全替换原版长串, 只保留 PCSR 语义上的关键信息

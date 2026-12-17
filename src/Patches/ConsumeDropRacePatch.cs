@@ -51,22 +51,54 @@ namespace PeakCSR
                 if (item.UIData == null || !item.UIData.canDrop) return true;
                 if (item.progress > 0f) return true; // 读条中, 本体自己会拦
 
-                // 以下两条就是漏掉的那份守卫
+                // 漏掉的守卫: 消耗流程已启动 (ConsumeDelayed 同帧同步置 consuming)
                 bool consuming = item.consuming;
-                bool justFinished = item.lastFinishedCast > 0f
-                    && item.lastFinishedCast + FinishGuardSeconds > Time.time;
-                if (!consuming && !justFinished) return true;
+                if (!consuming) return true;
+
+                // 已耗尽道具豁免: 0 次数道具本体本来就允许继续持有,
+                // ConsumeDelayed 是本体清理流程自己调起的, 复制出来也是空壳
+                // 不构成复制漏洞, 直接放行, 只留观察
+                if (IsExhausted(item))
+                {
+                    if (MatchCoordinator.IsCurrentCsrRun())
+                    {
+                        ExploitGuard.ReportSoft("drop_during_consume_depleted", item.transform.position,
+                            "已耗尽道具清理中丢弃");
+                    }
+                    return true;
+                }
 
                 // 不在 PCSR 对局里不动任何东西
                 if (!MatchCoordinator.IsCurrentCsrRun()) return true;
 
+                // justFinished 收窄为仅描述口径: 所有消耗路径在 FinishCastPrimary 同帧
+                // 已同步置 consuming, 不需要再用 0.1s 时间窗兜底
+                bool justFinished = item.lastFinishedCast > 0f
+                    && item.lastFinishedCast + FinishGuardSeconds > Time.time;
                 ExploitGuard.ReportHard("drop_during_consume", item.transform.position,
-                    consuming ? "消耗结算中丢弃" : "使用完成瞬间丢弃");
+                    justFinished ? "使用完成瞬间丢弃" : "消耗结算中丢弃");
                 return false;
             }
             catch
             {
                 return true;
+            }
+        }
+
+        // 次数是否已耗尽: 只读检查, 不能走 Item.GetData (数据缺失时会凭空注册条目)
+        private static bool IsExhausted(Item item)
+        {
+            try
+            {
+                if (item == null || item.data == null) return false;
+                DataEntryValue raw;
+                if (!item.data.data.TryGetValue(DataEntryKey.ItemUses, out raw)) return false;
+                OptionableIntItemData uses = raw as OptionableIntItemData;
+                return uses != null && uses.HasData && uses.Value <= 0;
+            }
+            catch
+            {
+                return false;
             }
         }
 

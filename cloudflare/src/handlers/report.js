@@ -321,7 +321,10 @@ export async function handleMatchReport(body, env) {
   const levelIndex = parseInt(body.levelIndex || "0", 10);
   const ascent = Math.max(-1, Math.min(8, parseInt(body.ascent || "0", 10) || 0));
   const format = Math.max(0, Math.min(2, parseInt(body.format || "0", 10) || 0));
+  const playstyle = Math.max(0, Math.min(2, parseInt(body.playstyle || "0", 10) || 0));
   const route = Math.max(0, Math.min(11, parseInt(body.route || "0", 10) || 0));
+  // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知); 仅统计展示用, 不参与签名
+  const seedType = Math.max(-1, Math.min(3, parseInt(body.seedType === undefined ? "-1" : body.seedType, 10) || 0));
   const durationMs = parseInt(body.durationMs || "0", 10);
   const signature = String(body.signature || "")
     .trim()
@@ -333,6 +336,11 @@ export async function handleMatchReport(body, env) {
 
   const reporterProgress = clamp01(body.reporterProgress);
   const opponentProgress = clamp01(body.opponentProgress);
+  // 强制天底局: 双方是否进入过天底 (不参与签名, 仅参与进度补偿)
+  const reporterEnteredNadir =
+    body.reporterEnteredNadir === true || body.reporterEnteredNadir === 1 || body.reporterEnteredNadir === "1";
+  const opponentEnteredNadir =
+    body.opponentEnteredNadir === true || body.opponentEnteredNadir === 1 || body.opponentEnteredNadir === "1";
 
   // 分段战报 (可选): 客户端只会上报"我自己"的那半, 对手那半由对手自己上报
   // 服务端只做长度与元素类型钳制, 不参与签名 —— 分段不影响 ELO, 伪造没有收益
@@ -357,9 +365,9 @@ export async function handleMatchReport(body, env) {
     return jsonResp({ ok: false, error: "Invalid match parameters" }, 400);
   }
 
-  // 签名校验 (含双方种子分与作废标记, 防止篡改)
+  // 签名校验 (含双方种子分/玩法与作废标记, 防止篡改)
   // 字段顺序必须与 src/Ladder/CloudLadderClient.cs 的 rawSigStr 完全一致
-  const rawSigStr = `${inviteCode}|${reporterId}|${opponentId}|${winnerId}|${seed}|${ascent}|${format}|${reporterSeedElo}|${opponentSeedElo}|${isVoid ? 1 : 0}|${SHARED_SALT}`;
+  const rawSigStr = `${inviteCode}|${reporterId}|${opponentId}|${winnerId}|${seed}|${ascent}|${format}|${playstyle}|${reporterSeedElo}|${opponentSeedElo}|${isVoid ? 1 : 0}|${SHARED_SALT}`;
   const expectedSig = await sha256Hex16(rawSigStr);
   if (signature !== expectedSig) {
     return jsonResp({ ok: false, error: "Signature verification failed" }, 403);
@@ -456,9 +464,10 @@ export async function handleMatchReport(body, env) {
   await env.DB.prepare(
     `INSERT INTO match_reports
      (invite_code, reporter_steam_id, opponent_steam_id, reporter_name, opponent_name, winner_steam_id,
-      seed, level_index, ascent, format, route, duration_ms, signature,
-      reporter_progress, opponent_progress, reporter_splits, is_void, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      seed, level_index, ascent, format, playstyle, route, seed_type, duration_ms, signature,
+      reporter_progress, opponent_progress, reporter_entered_nadir, opponent_entered_nadir,
+      reporter_splits, is_void, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(invite_code, reporter_steam_id, seed) DO UPDATE SET
        opponent_steam_id = excluded.opponent_steam_id,
        reporter_name = excluded.reporter_name,
@@ -467,11 +476,15 @@ export async function handleMatchReport(body, env) {
        level_index = excluded.level_index,
        ascent = excluded.ascent,
        format = excluded.format,
+       playstyle = excluded.playstyle,
        route = excluded.route,
+       seed_type = excluded.seed_type,
        duration_ms = excluded.duration_ms,
        signature = excluded.signature,
        reporter_progress = excluded.reporter_progress,
        opponent_progress = excluded.opponent_progress,
+       reporter_entered_nadir = excluded.reporter_entered_nadir,
+       opponent_entered_nadir = excluded.opponent_entered_nadir,
        reporter_splits = excluded.reporter_splits,
        is_void = excluded.is_void`,
   )
@@ -486,11 +499,15 @@ export async function handleMatchReport(body, env) {
       levelIndex,
       ascent,
       format,
+      playstyle,
       route,
+      seedType,
       durationMs,
       signature,
       reporterProgress,
       opponentProgress,
+      reporterEnteredNadir ? 1 : 0,
+      opponentEnteredNadir ? 1 : 0,
       mySplitsJson || "",
       isVoid ? 1 : 0,
       now,
@@ -520,6 +537,8 @@ export async function handleMatchReport(body, env) {
       opponentProgress,
       now,
       "integrity_blocked:" + integrity.reason,
+      playstyle,
+      seedType,
     );
     const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
     return respWithSnapshot(
@@ -556,6 +575,8 @@ export async function handleMatchReport(body, env) {
       opponentProgress,
       now,
       "client_void:" + (voidReason || "unknown"),
+      playstyle,
+      seedType,
     );
 
     // 回读"库里真正的那一行"再应答
@@ -589,6 +610,8 @@ export async function handleMatchReport(body, env) {
   let verifyMethod = null;
   let winnerProgress = 0;
   let loserProgress = 0;
+  let winnerEnteredNadir = false;
+  let loserEnteredNadir = false;
   // 上游交叉验证未通过时的具体原因, 会随 pending 响应回给客户端
   let upstreamReason = "";
   // 落库用时必须是"胜者的完赛用时"
@@ -632,6 +655,8 @@ export async function handleMatchReport(body, env) {
       opponentProgress,
       now,
       "not_pcsr_room",
+      playstyle,
+      seedType,
     );
     const pr = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
     return respWithSnapshot(
@@ -673,6 +698,8 @@ export async function handleMatchReport(body, env) {
       opponentProgress,
       now,
       "custom_rules_blocked:" + rulesCheck.reason,
+      playstyle,
+      seedType,
     );
     const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
     return respWithSnapshot(
@@ -699,6 +726,7 @@ export async function handleMatchReport(body, env) {
     oppReport.opponent_steam_id === reporterId &&
     Number(oppReport.format) === format &&
     Number(oppReport.ascent) === ascent &&
+    Number(oppReport.playstyle || 0) === playstyle &&
     Number(oppReport.route) === route &&
     Number(oppReport.seed) === seed;
   if (reciprocal) {
@@ -707,10 +735,14 @@ export async function handleMatchReport(body, env) {
     if (winnerId === reporterId) {
       winnerProgress = reporterProgress;
       loserProgress = opponentProgress;
+      winnerEnteredNadir = reporterEnteredNadir;
+      loserEnteredNadir = opponentEnteredNadir;
       settledDurationMs = durationMs;
     } else {
       winnerProgress = opponentProgress;
       loserProgress = reporterProgress;
+      winnerEnteredNadir = opponentEnteredNadir;
+      loserEnteredNadir = reporterEnteredNadir;
       // 本上报方是败者: 用时取对手 (胜者) 那条上报的 durationMs
       settledDurationMs = Number(oppReport.duration_ms) || durationMs;
     }
@@ -729,10 +761,14 @@ export async function handleMatchReport(body, env) {
       if (winnerId === reporterId) {
         winnerProgress = reporterProgress;
         loserProgress = opponentProgress;
+        winnerEnteredNadir = reporterEnteredNadir;
+        loserEnteredNadir = opponentEnteredNadir;
         settledDurationMs = durationMs;
       } else {
         winnerProgress = opponentProgress;
         loserProgress = reporterProgress;
+        winnerEnteredNadir = opponentEnteredNadir;
+        loserEnteredNadir = reporterEnteredNadir;
         // 上游交叉验证时不一定能拿到对手上报行, 只能保守沿用本地上报用时
         settledDurationMs = durationMs;
       }
@@ -750,6 +786,8 @@ export async function handleMatchReport(body, env) {
     verifyMethod = "reporter_self_loss";
     winnerProgress = opponentProgress;
     loserProgress = reporterProgress;
+    winnerEnteredNadir = opponentEnteredNadir;
+    loserEnteredNadir = reporterEnteredNadir;
     settledDurationMs = durationMs;
   }
 
@@ -770,6 +808,7 @@ export async function handleMatchReport(body, env) {
 
     if (oppClaimsWin) {
       const oppProgress = Number(oppReport.reporter_progress) || 0;
+      const oppEnteredNadir = !!oppReport.reporter_entered_nadir;
       const verdict = arbitrateSelfWinConflict(
         reporterId,
         opponentId,
@@ -803,6 +842,8 @@ export async function handleMatchReport(body, env) {
           opponentProgress,
           now,
           verdict.voidReason,
+          playstyle,
+          seedType,
         );
         const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
         return respWithSnapshot(
@@ -826,10 +867,14 @@ export async function handleMatchReport(body, env) {
       if (verifiedWinnerId === reporterId) {
         winnerProgress = reporterProgress;
         loserProgress = opponentProgress;
+        winnerEnteredNadir = reporterEnteredNadir;
+        loserEnteredNadir = oppEnteredNadir;
         settledDurationMs = durationMs;
       } else {
         winnerProgress = oppProgress;
         loserProgress = reporterProgress;
+        winnerEnteredNadir = oppEnteredNadir;
+        loserEnteredNadir = reporterEnteredNadir;
         settledDurationMs = Number(oppReport.duration_ms) || 0;
       }
     } else if (!oppReport) {
@@ -859,6 +904,8 @@ export async function handleMatchReport(body, env) {
       verifyMethod = "reporter_self_win_unverified";
       winnerProgress = reporterProgress;
       loserProgress = opponentProgress;
+      winnerEnteredNadir = reporterEnteredNadir;
+      loserEnteredNadir = opponentEnteredNadir;
       settledDurationMs = durationMs;
     } else {
       // 对手上报了却不指向明确胜者 (作废票或字段不一致): 保守按单方结算
@@ -866,6 +913,8 @@ export async function handleMatchReport(body, env) {
       verifyMethod = "reporter_self_win_unverified";
       winnerProgress = reporterProgress;
       loserProgress = opponentProgress;
+      winnerEnteredNadir = reporterEnteredNadir;
+      loserEnteredNadir = opponentEnteredNadir;
       settledDurationMs = durationMs;
     }
   }
@@ -930,6 +979,8 @@ export async function handleMatchReport(body, env) {
       opponentProgress,
       now,
       `duration_impossible:${settledDurationMs}<${durFloorMs}`,
+      playstyle,
+      seedType,
     );
     const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
     return respWithSnapshot(
@@ -976,6 +1027,10 @@ export async function handleMatchReport(body, env) {
       now,
       winnerSplitsJson,
       loserSplitsJson,
+      playstyle,
+      seedType,
+      winnerEnteredNadir,
+      loserEnteredNadir,
     );
   } catch (err) {
     // 并发上报撞在同一 match_key: 唯一键会让整批回滚 (见 settlement.js),

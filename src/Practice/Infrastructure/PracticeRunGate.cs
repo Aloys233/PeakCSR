@@ -1,4 +1,5 @@
 using RankedPeak.Models;
+using RankedPeak.Seeds;
 using RankedPeak.Services;
 
 namespace PeakCSR.Practice
@@ -46,6 +47,14 @@ namespace PeakCSR.Practice
             {
                 PcsrLog.LogWarning("[PeakCSR] RunGate 撤销异常: " + ex.Message);
             }
+            // 清理练习局 injected 的随机地图与种子, 避免泄漏到后续场景
+            try { RankedGameLauncher.ClearForcedLevel(); }
+            catch (System.Exception ex) { PcsrLog.LogWarning("[PeakCSR] 清理练习强制地图异常: " + ex.Message); }
+            try { SeedService.Instance?.ClearOverrideSeed(); }
+            catch (System.Exception ex) { PcsrLog.LogWarning("[PeakCSR] 清理练习种子异常: " + ex.Message); }
+            // 练习套用过的难度/路线必须复位, 否则会残留到下一次正常匹配加载地图前的判断
+            try { RunConfigService.ResetToRankedDefaults(); }
+            catch (System.Exception ex) { PcsrLog.LogWarning("[PeakCSR] 清理练习运行配置异常: " + ex.Message); }
         }
     }
 }

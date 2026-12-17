@@ -18,12 +18,18 @@ namespace PeakCSR.Practice
         private PracticeOrchestrator _orchestrator;
         private IPracticeNavigator _navigator;
 
-        // 离线模式是否由练习模式自己开启
-        // 只有我们自己开的才负责关: 玩家主动选"离线游玩"时不能被打扰
+        // 练习启动即切入离线模式: 结束时一律由我们负责恢复在线,
+        // 否则玩家会卡在 OfflineMode 导致匹配永远进不了图
         private bool _offlineEngagedByPractice;
 
         private bool _restoreRunning;
+        private bool _restoreInFlight;
+        private float _restoreInFlightSince = -1f;
         private float _nextRestoreAttempt;
+        private int _restoreAttempts;
+        private int _restoreGeneration;
+        private bool _restoreFailureLogged;
+        private const float RestoreInFlightTimeoutSeconds = 35f;
 
         // ===== UI 只读视图 =====
         public bool IsActive
@@ -75,6 +81,12 @@ namespace PeakCSR.Practice
             get { return _orchestrator != null ? _orchestrator.StatusMessage : ""; }
         }
 
+        // 是否正在恢复在线连接 (排队门禁据此拒绝新匹配)
+        public bool IsRestoringOnline
+        {
+            get { return _restoreRunning || _restoreInFlight; }
+        }
+
         private void Awake()
         {
             _instance = this;
@@ -93,7 +105,9 @@ namespace PeakCSR.Practice
             {
                 PcsrLog.LogWarning("[PeakCSR] 销毁练习协调器时清理标记失败: " + ex.Message);
             }
+            _restoreGeneration++;
             _restoreRunning = false;
+            _restoreInFlight = false;
             _offlineEngagedByPractice = false;
             if (ReferenceEquals(_instance, this)) _instance = null;
         }
@@ -118,8 +132,11 @@ namespace PeakCSR.Practice
             // 交棒成功时在线已由交棒流程恢复, 交还恢复责任
             _orchestrator.BindHandoffSucceeded(delegate
             {
+                _restoreGeneration++;
                 _offlineEngagedByPractice = false;
                 _restoreRunning = false;
+                _restoreInFlight = false;
+                _restoreInFlightSince = -1f;
             });
 
             // 交棒入口: 交给排位协调器复用成熟的 join 链路
@@ -135,28 +152,21 @@ namespace PeakCSR.Practice
 
         // ===== UI 命令 =====
 
-        public bool StartPractice(PcsrRuleFormat format, int ascent)
+        public bool StartPractice(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             if (_orchestrator == null) return false;
 
-            // 启动前先记下"进来时是不是在线":
-            // 练习必然把 Photon 切到离线, 结束后要按这里的事实决定是否恢复
-            // 用 IsConnected 而不是 OfflineMode 判断, 因为离线模式下 IsConnected 也可能为 true
-            bool wasOnline = false;
-            try
-            {
-                wasOnline = !PhotonNetwork.OfflineMode && PhotonNetwork.IsConnected;
-            }
-            catch
-            {
-                wasOnline = true;   // 读不到状态时按"在线"处理, 宁可多恢复一次
-            }
-
-            bool started = _orchestrator.StartPractice(format, ascent);
+            bool started = _orchestrator.StartPractice(format, ascent, playstyle);
             if (started)
             {
-                // 只有真的开始练习, 才由我们负责事后恢复在线
-                _offlineEngagedByPractice = wasOnline;
+                // 练习必然把 Photon 切到离线, 结束后无条件由我们负责恢复在线
+                // 同时作废可能尚未完成的上一轮恢复回调
+                _restoreGeneration++;
+                _restoreRunning = false;
+                _restoreInFlight = false;
+                _restoreAttempts = 0;
+                _restoreFailureLogged = false;
+                _offlineEngagedByPractice = true;
             }
             return started;
         }
@@ -173,10 +183,14 @@ namespace PeakCSR.Practice
         private void BeginRestoreOnline()
         {
             if (!_offlineEngagedByPractice) return;
-            if (_restoreRunning) return;
+            if (_restoreRunning || _restoreInFlight) return;
             if (_navigator == null) return;
 
             _restoreRunning = true;
+            _restoreInFlight = false;
+            _restoreInFlightSince = -1f;
+            _restoreAttempts = 0;
+            _restoreFailureLogged = false;
             _nextRestoreAttempt = 0f;
             PcsrLog.LogInfo("[PeakCSR] 练习结束, 准备恢复在线连接。");
             // 现在多半还在 Level_* 场景里, 先把人送回主菜单再重连
@@ -203,27 +217,59 @@ namespace PeakCSR.Practice
             if (_navigator == null)
             {
                 _restoreRunning = false;
+                _restoreInFlight = false;
                 return;
             }
-            if (Time.realtimeSinceStartup < _nextRestoreAttempt) return;
-            _nextRestoreAttempt = Time.realtimeSinceStartup + 2f;
+
+            // 在途看门狗: 重连回调丢失时强制解锁, 进入下一轮重试
+            if (_restoreInFlight && _restoreInFlightSince > 0f
+                && Time.realtimeSinceStartup - _restoreInFlightSince > RestoreInFlightTimeoutSeconds)
+            {
+                _restoreInFlight = false;
+                _restoreInFlightSince = -1f;
+                _restoreAttempts++;
+                _nextRestoreAttempt = Time.realtimeSinceStartup + 2f;
+                PcsrLog.LogWarning("[PeakCSR] 恢复在线连接超时未回调，准备重试。");
+            }
+
+            if (_restoreInFlight) return;
 
             // 必须已经回到主菜单: 在地图里重连会被 NetworkConnector 拉进旧流程
             if (!_navigator.IsInMainMenu()) return;
+            if (Time.realtimeSinceStartup < _nextRestoreAttempt) return;
 
-            _restoreRunning = false;
-            _offlineEngagedByPractice = false;
-            PcsrLog.LogInfo("[PeakCSR] 已回到主菜单, 开始恢复在线连接。");
+            _restoreInFlight = true;
+            _restoreInFlightSince = Time.realtimeSinceStartup;
+            _nextRestoreAttempt = Time.realtimeSinceStartup + 3f;
+            int gen = _restoreGeneration;
+            PcsrLog.LogInfo("[PeakCSR] 已回到主菜单, 开始恢复在线连接 (第 " + (_restoreAttempts + 1) + " 次)。");
 
             _navigator.ReconnectOnline(
                 delegate
                 {
+                    if (gen != _restoreGeneration) return;
+                    _restoreInFlight = false;
+                    _restoreInFlightSince = -1f;
+                    _restoreRunning = false;
+                    _offlineEngagedByPractice = false;
+                    _restoreAttempts = 0;
+                    _restoreFailureLogged = false;
                     PcsrLog.LogInfo("[PeakCSR] 在线连接已恢复, 可以正常匹配。");
                     EventBus.PublishMatchStateChanged();
                 },
                 delegate (string err)
                 {
-                    PcsrLog.LogWarning("[PeakCSR] 恢复在线连接失败 (可重进主菜单重试): " + err);
+                    if (gen != _restoreGeneration) return;
+                    _restoreInFlight = false;
+                    _restoreInFlightSince = -1f;
+                    // 保留 _restoreRunning / _offlineEngagedByPractice, 让下一轮自动重试
+                    _restoreAttempts++;
+                    _nextRestoreAttempt = Time.realtimeSinceStartup + Mathf.Min(3f * _restoreAttempts, 15f);
+                    if (!_restoreFailureLogged)
+                    {
+                        _restoreFailureLogged = true;
+                        PcsrLog.LogWarning("[PeakCSR] 恢复在线连接失败，将自动重试: " + err);
+                    }
                     EventBus.PublishMatchStateChanged();
                 });
         }

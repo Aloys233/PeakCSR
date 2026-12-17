@@ -62,6 +62,9 @@ namespace PeakCSR.Practice
         private string _resumeStatus = "";
         private string _resumeRejectedCode = "";
 
+        // 准备阶段是否已经离开过主菜单 (用于识别玩家回菜单取消)
+        private bool _preparingLeftMenu;
+
         // 练习自然结束 (登顶/阵亡/主动停止) 的回调: 由门面注入, 负责恢复在线连接
         private System.Action _ended;
 
@@ -154,7 +157,7 @@ namespace PeakCSR.Practice
 
         // ===== 公共命令 =====
 
-        public bool StartPractice(PcsrRuleFormat format, int ascent)
+        public bool StartPractice(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             if (_session.Phase != PracticePhase.Inactive) return false;
             _handoffRetries = 0;
@@ -170,7 +173,8 @@ namespace PeakCSR.Practice
             int roll() { return SprintRoutePool.Roll(ascent, Mathf.Max(2, ResolveSprintBiomeCount()), rng); }
 
             _session.Reset();
-            _session.Ruleset = PracticeRuleset.CreateFor(format, ascent, roll);
+            _preparingLeftMenu = false;
+            _session.Ruleset = PracticeRuleset.CreateFor(format, ascent, roll, playstyle);
             _session.Phase = PracticePhase.Preparing;
             _session.StatusMessage = CsrLoc.T("practice.status.preparing", _session.Ruleset.DisplayName);
             _lastError = "";
@@ -207,6 +211,9 @@ namespace PeakCSR.Practice
         {
             switch (_session.Phase)
             {
+                case PracticePhase.Preparing:
+                    TickPreparing();
+                    break;
                 case PracticePhase.Running:
                     TickRunning();
                     break;
@@ -217,6 +224,22 @@ namespace PeakCSR.Practice
                     TickSwitching();
                     break;
             }
+        }
+
+        // 准备阶段: 玩家从加载流程里退出回主菜单时立刻收尾, 不能把练习态留半截
+        private void TickPreparing()
+        {
+            bool inMenu;
+            try { inMenu = _navigator != null && _navigator.IsInMainMenu(); }
+            catch { return; }
+            if (!inMenu)
+            {
+                _preparingLeftMenu = true;
+                return;
+            }
+            if (!_preparingLeftMenu) return;
+            PcsrLog.LogInfo("[PeakCSR] 练习准备阶段已返回主菜单, 取消本次练习。");
+            EndPracticeCleanly(CsrLoc.T("practice.status.finished"));
         }
 
         private void TickRunning()
@@ -252,6 +275,7 @@ namespace PeakCSR.Practice
             PracticeRunFlag.Release();
             PracticeRunGate.Disarm();
             PracticeHandoffGuard.EndSwitch();
+            _preparingLeftMenu = false;
             _session.Reset();
             _session.StatusMessage = statusMessage ?? "";
             Notify();
@@ -281,6 +305,14 @@ namespace PeakCSR.Practice
 
         private void TickMatchFound()
         {
+            // 倒计时期间玩家从游戏 UI 退出/回主菜单: 放弃本次交棒, 收尾回练习结束
+            if (IsPlayerLeftPracticeScene())
+            {
+                PcsrLog.LogInfo("[PeakCSR] 匹配倒计时期间已离开练习地图, 取消交棒。");
+                EndPracticeCleanly(CsrLoc.T("practice.status.finished"));
+                return;
+            }
+
             float remain = _session.SecondsUntilSwitch(MatchFoundCountdownSeconds);
             if (remain > 0f)
             {
@@ -465,6 +497,7 @@ namespace PeakCSR.Practice
 
         private void BeginSwitch()
         {
+            _preparingLeftMenu = false;
             _session.Phase = PracticePhase.Switching;
             // 第一步只发回主菜单; 重连要等场景真的切过去才发起 (见 TickSwitching)
             _session.SwitchPhase = SwitchStep.ReturningToMenu;
@@ -597,11 +630,11 @@ namespace PeakCSR.Practice
             Notify();
             if (_notifier != null) _notifier.PushChat(CsrLoc.T("practice.chat.handoff_retry", _lastError));
 
-            RestartPracticeAfterHandoffFailure(ruleset.Format, ruleset.Ascent);
+            RestartPracticeAfterHandoffFailure(ruleset.Format, ruleset.Ascent, ruleset.Playstyle);
         }
 
         // 回退重开: 复用 StartPractice 的完整流程, 但保留已累计的重试计数与排除房号
-        private void RestartPracticeAfterHandoffFailure(PcsrRuleFormat format, int ascent)
+        private void RestartPracticeAfterHandoffFailure(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle)
         {
             int retries = _handoffRetries;
             string rejected = _session.RejectedInviteCode;
@@ -612,7 +645,7 @@ namespace PeakCSR.Practice
             _resumeStatus = message;
             _resumeRejectedCode = rejected;
 
-            if (!StartPractice(format, ascent))
+            if (!StartPractice(format, ascent, playstyle))
             {
                 _resumeStatus = "";
                 _resumeRejectedCode = "";
@@ -644,6 +677,12 @@ namespace PeakCSR.Practice
 
         private void Fail(string message)
         {
+            // 统一兜底: 不论从哪条失败路径来, 都把练习标记与启动器清干净
+            if (_launcher != null) _launcher.Abort();
+            PracticeRunFlag.Release();
+            PracticeRunGate.Disarm();
+            PracticeHandoffGuard.EndSwitch();
+            _preparingLeftMenu = false;
             _lastError = message ?? "";
             _session.Reset();
             _session.StatusMessage = _lastError;

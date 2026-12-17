@@ -11,13 +11,29 @@ namespace PeakCSR.Practice
     {
         private readonly IRankedPeakGateway _gw;
         private bool _busy;
+        private float _busySince = -1f;
+        // 探针忙态看门狗: 回调丢失时强制解锁, 避免练习探针永久停摆
+        private const float BusyTimeoutSeconds = 15f;
 
         public PracticeLobbyProbe(IRankedPeakGateway gateway)
         {
             _gw = gateway;
         }
 
-        public bool Busy { get { return _busy; } }
+        public bool Busy
+        {
+            get
+            {
+                if (_busy && _busySince > 0f
+                    && UnityEngine.Time.realtimeSinceStartup - _busySince > BusyTimeoutSeconds)
+                {
+                    _busy = false;
+                    _busySince = -1f;
+                    PcsrLog.LogWarning("[PeakCSR] 练习大厅探针超时未回调，强制解锁。");
+                }
+                return _busy;
+            }
+        }
 
         public void Fetch(PracticeRuleset ruleset, string excludeInviteCode,
             Action<List<PracticeMatchCandidate>> onDone, Action<string> onError)
@@ -30,12 +46,14 @@ namespace PeakCSR.Practice
             }
 
             _busy = true;
+            _busySince = UnityEngine.Time.realtimeSinceStartup;
             try
             {
                 _gw.FetchLobbies(
                     delegate (List<RaceLobbyEntry> entries, int total)
                     {
                         _busy = false;
+                        _busySince = -1f;
                         List<PracticeMatchCandidate> found;
                         try
                         {
@@ -51,12 +69,14 @@ namespace PeakCSR.Practice
                     delegate (string err)
                     {
                         _busy = false;
+                        _busySince = -1f;
                         if (onError != null) onError(err);
                     });
             }
             catch (Exception ex)
             {
                 _busy = false;
+                _busySince = -1f;
                 if (onError != null) onError(ex.Message);
             }
         }
@@ -72,8 +92,9 @@ namespace PeakCSR.Practice
             {
                 RaceLobbyEntry e = entries[i];
                 if (e == null) continue;
-                // 排除刚被判定失效(开赛/满房/自己放弃)的房号
-                if (!LobbyFilter.MatchesQueue(e, ruleset.Format, ruleset.Ascent, excludeInviteCode)) continue;
+                // 排除刚被判定失效(开赛/满房/自己放弃)的房号; 玩法维度也需一致
+                if (!LobbyFilter.MatchesQueue(e, ruleset.Format, ruleset.Ascent, excludeInviteCode,
+                        true, ruleset.Playstyle)) continue;
 
                 PracticeMatchCandidate c = new PracticeMatchCandidate();
                 c.InviteCode = e.InviteCode;

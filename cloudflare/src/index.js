@@ -17,6 +17,7 @@ import { handleHistory } from "./handlers/history.js";
 import { handleMatchReport } from "./handlers/report.js";
 import { handleReportDetail } from "./handlers/reportdetail.js";
 import { handlePbsGet, handlePbsPost } from "./handlers/pbs.js";
+import { handlePbBoard } from "./handlers/pbboard.js";
 import { handleAdmin } from "./handlers/admin.js";
 import { handleRecentMatches } from "./handlers/recent.js";
 import { handleStats } from "./handlers/stats.js";
@@ -41,6 +42,7 @@ const EDGE_TTL = {
   // 个人读端点: 结算后要尽快看到新数据, 只给 15s
   history: 15,
   pbs: 15,
+  pbsboard: 15,
   reportdetail: 15,
 };
 
@@ -124,6 +126,13 @@ export default {
         return await limitedRead(env, request, function () {
           return serveWithEdgeCache(request, ctx, EDGE_TTL.reportdetail, function () {
             return handleReportDetail(url, env);
+          });
+        });
+      }
+      if (url.pathname === "/api/pbs/board" && request.method === "GET") {
+        return await limitedRead(env, request, function () {
+          return serveWithEdgeCache(request, ctx, EDGE_TTL.pbsboard, function () {
+            return handlePbBoard(url, env);
           });
         });
       }

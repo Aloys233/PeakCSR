@@ -60,6 +60,14 @@ namespace PeakCSR
                 return Invalid;
             }
 
+            // 天底是独立坐标空间, 不在主山锚点链上, 不能参与代价轴投影
+            int usable = segments.Count;
+            while (usable > 0 && string.Equals(segments[usable - 1].Key, "NADIR", StringComparison.Ordinal))
+            {
+                usable--;
+            }
+            if (usable <= 0) return Invalid;
+
             // 与主进度共用同一条预计算链, 数值保证逐位一致
             ProgressProjection.PreparedChain chain;
             if (!ProgressProjection.TryPrepare(anchors, out chain) || chain == null
@@ -68,7 +76,7 @@ namespace PeakCSR
                 return Invalid;
             }
 
-            SegmentProgressPlan plan = new SegmentProgressPlan(segments.Count);
+            SegmentProgressPlan plan = new SegmentProgressPlan(usable);
             plan.Total = chain.Total;
 
             // 段 0 的起点: 用段模型自己的起点坐标, 而不是硬编码 0
@@ -78,7 +86,7 @@ namespace PeakCSR
             plan.Bound[0] = firstStart;
 
             // 段 i 的终点 = 段 i+1 的起点, 全部投影到同一条代价轴
-            for (int i = 0; i < segments.Count; i++)
+            for (int i = 0; i < usable; i++)
             {
                 float endCost;
                 if (!TryCostAt(chain, segments[i], false, out endCost)) return Invalid;

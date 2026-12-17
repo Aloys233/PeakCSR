@@ -74,15 +74,19 @@ namespace PeakCSR
             List<BiomeSegment> result = new List<BiomeSegment>();
             if (pts == null || pts.Length < 2) return result;
 
-            // 尾部 NADIR 等辅助点不参与段划分
-            int last = pts.Length - 1;
-            while (last > 0 && pts[last].IsNadir) last--;
-            if (last < 1) return result;
+            // 尾部 NADIR 是独立坐标点: 非强制天底局不参与段划分,
+            // 天阶 8 的路线区间显式包含它时, 它必须作为最后一段单独出行
+            int lastNonNadir = pts.Length - 1;
+            while (lastNonNadir > 0 && pts[lastNonNadir].IsNadir) lastNonNadir--;
+            if (lastNonNadir < 1) return result;
 
             int startIdx = routeStartIdx < 0 ? 0 : routeStartIdx;
-            if (startIdx > last) startIdx = last;
-            int endIdx = routeEndIdx < 0 ? last : routeEndIdx;
-            if (endIdx > last) endIdx = last;
+            if (startIdx > lastNonNadir) startIdx = lastNonNadir;
+            int requestedEnd = routeEndIdx < 0 ? lastNonNadir : routeEndIdx;
+            if (requestedEnd > pts.Length - 1) requestedEnd = pts.Length - 1;
+            bool includeNadir = requestedEnd > lastNonNadir;
+            int endIdx = includeNadir ? lastNonNadir : requestedEnd;
+            if (endIdx > lastNonNadir) endIdx = lastNonNadir;
             // 单群系迷你跑: 起点=终点是合法配置 (整局只有这一段)
             if (endIdx < startIdx) endIdx = startIdx;
 
@@ -125,7 +129,8 @@ namespace PeakCSR
                     {
                         BiomeSegment tail = result[result.Count - 1];
                         tail.LastPointIdx = endIdx;
-                        tail.IsFinal = true;
+                        // 含天底时主山最后一段不是终段, 终段是天底
+                        tail.IsFinal = !includeNadir;
                         if (pts[endIdx].HasPosition)
                         {
                             tail.HasEndPos = true;
@@ -143,7 +148,7 @@ namespace PeakCSR
                 seg.FirstPointIdx = i;
                 seg.LastPointIdx = segLastIdx;
                 seg.Ordinal = ordinal;
-                seg.IsFinal = (segLastIdx >= endIdx);
+                seg.IsFinal = !includeNadir && (segLastIdx >= endIdx);
 
                 if (pts[i].HasPosition)
                 {
@@ -188,6 +193,36 @@ namespace PeakCSR
                 i = segLastIdx;
             }
 
+            // 强制天底局: 尾部 NADIR 点自己成一段, 作为真正终段
+            if (includeNadir)
+            {
+                int nadirStart = lastNonNadir + 1;
+                int nadirEnd = requestedEnd;
+                if (nadirStart <= nadirEnd)
+                {
+                    BiomeSegment nadir = new BiomeSegment();
+                    nadir.Key = "NADIR";
+                    nadir.FirstPointIdx = nadirStart;
+                    nadir.LastPointIdx = nadirEnd;
+                    nadir.Ordinal = ordinal;
+                    nadir.IsFinal = true;
+                    if (pts[nadirStart].HasPosition)
+                    {
+                        nadir.HasStartPos = true;
+                        nadir.StartZ = pts[nadirStart].Z;
+                        nadir.StartY = pts[nadirStart].Y;
+                    }
+                    if (pts[nadirEnd].HasPosition)
+                    {
+                        nadir.HasEndPos = true;
+                        nadir.EndZ = pts[nadirEnd].Z;
+                        nadir.EndY = pts[nadirEnd].Y;
+                        nadir.EndFromCampfire = false;
+                    }
+                    result.Add(nadir);
+                }
+            }
+
             return result;
         }
 
@@ -196,7 +231,19 @@ namespace PeakCSR
         {
             if (string.IsNullOrEmpty(key)) return "";
             string normalized = NormalizeTitle(key);
-            if (string.IsNullOrEmpty(normalized)) return "";
+            if (string.IsNullOrEmpty(normalized))
+            {
+                // NormalizeTitle 刻意把 NADIR 归一成空串以保持段划分口径,
+                // 但展示层必须能把它翻译成"天底"
+                if (string.Equals(key.Trim(), "NADIR", StringComparison.OrdinalIgnoreCase))
+                {
+                    normalized = "NADIR";
+                }
+                else
+                {
+                    return "";
+                }
+            }
             for (int i = 0; i < PcsrBiomes.All.Length; i++)
             {
                 if (string.Equals(PcsrBiomes.All[i].En, normalized, StringComparison.Ordinal))

@@ -51,6 +51,18 @@ namespace PeakCSR
                 // 计时器还没真正开始跑 (苏醒动画 / 开赛前) 时不记, 也不推进游标
                 if (timer.State != TimerState.Running && timer.State != TimerState.Finished) return;
 
+                // 进入天底那一刻: 主山最后一段(城塞/熔炉)的完成时刻就是切段瞬间
+                // 天底内没有进度点推进, 记录完入口时刻后直接返回, 不再走几何索引
+                try
+                {
+                    if (MapHandler.Instance != null && MapHandler.Instance.inNadir)
+                    {
+                        session.RecordNadirEntrySplit(timer.CurrentElapsedMs);
+                        return;
+                    }
+                }
+                catch { }
+
                 // 基线: 第一次进入 Running 时, 把当前索引当作"起点", 不产生赛段记录。
                 if (!_baselineCaptured)
                 {
@@ -330,6 +342,8 @@ namespace PeakCSR
                 {
                     session.Splits.ObserveCampfire(steamId, key, boundary, ms);
                     PcsrLog.LogInfo("[PeakCSR] 篝火赛段记录: " + key + " @ " + ms + "ms");
+                    // 权威时间当场同步给对手: 对手的进度点投影要等换段过场结束才推进, 会偏晚几秒
+                    session.AnnounceLocalSplit(boundary, ms);
                 }
             }
             catch (Exception ex)

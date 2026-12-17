@@ -75,6 +75,9 @@ namespace PeakCSR
         // 当前会话计分属性: 与赛制一起编入房间魔数, 让匹配池按 rated 天然隔离
         Func<bool> CoordinatorRated { get; set; }
 
+        // 当前会话玩法维度: 与赛制/计分一起编入魔数, 让标准与纯体术天然隔离
+        Func<PcsrPlaystyle> CoordinatorPlaystyle { get; set; }
+
         string GetBiomeLabel(int levelIndex);
         string GetSegmentBiomeName(int levelIndex, int segmentIndex);
         // 按"群系在本座山里的出现序号"(0 起) 查询该群系占用的进度点区间。

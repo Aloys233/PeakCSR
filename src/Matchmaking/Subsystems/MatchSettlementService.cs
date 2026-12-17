@@ -381,6 +381,26 @@ namespace PeakCSR
             return ConcludeLocalLoss(session, CsrLoc.T("status.loss.dnf"));
         }
 
+        // 未结算局的统一补结论: 阵亡判负优先, 否则作废
+        // wasVoid 回报本次走的是作废分支 (调用方据此选择日志)
+        public bool ConcludeUnresolved(MatchSession session, out bool wasVoid)
+        {
+            wasVoid = false;
+            if (session == null) return false;
+            // 只有确定阵亡才判负, 其余一律作废 (不计分)
+            if (session.SelfDiedConcluded)
+            {
+                return ConcludeLocalLoss(session, CsrLoc.T("status.loss.dnf"));
+            }
+            if (MatchCoordinator.IsLocalPlayerDeadInGame())
+            {
+                return ConcludeSelfDeath(session);
+            }
+            wasVoid = true;
+            ConcludeVoid(session, CsrLoc.T("status.void_left_map"));
+            return true;
+        }
+
         // 本机直接判负 (阵亡已判定 / 主动放弃)
         // 禁复活规则下这才是确定性结论, 只有它能与对手的获胜上报构成双端共识
         public bool ConcludeLocalLoss(MatchSession session, string reason)
@@ -471,11 +491,29 @@ namespace PeakCSR
                 {
                 }
 
-                ladder.SubmitSignedMatchReport(
-                    session.InviteCode, session.OpponentSteamId, session.OpponentName, session.OpponentElo,
-                    "", session.Seed, session.LevelIndex, session.Ascent, session.Format, session.Route, durationMs,
-                    session.MyBestProgress, session.OppBestProgress,
-                    true, reason, null, voidIntegrity);
+                ladder.SubmitSignedMatchReport(new MatchReportRequest
+                {
+                    InviteCode = session.InviteCode,
+                    OpponentSteamId = session.OpponentSteamId,
+                    OpponentName = session.OpponentName,
+                    OpponentElo = session.OpponentElo,
+                    WinnerSteamId = "",
+                    Seed = session.Seed,
+                    LevelIndex = session.LevelIndex,
+                    Ascent = session.Ascent,
+                    Format = session.Format,
+                    Route = session.Route,
+                    DurationMs = durationMs,
+                    MyProgress01 = session.MyBestProgress,
+                    OppProgress01 = session.OppBestProgress,
+                    IsVoid = true,
+                    VoidReason = reason,
+                    Playstyle = session.Playstyle,
+                    SeedType = session.SeedType,
+                    SelfEnteredNadir = session.SelfEnteredNadir,
+                    OppEnteredNadir = session.OppEnteredNadir,
+                    Integrity = voidIntegrity
+                });
             }
         }
 
@@ -485,8 +523,7 @@ namespace PeakCSR
             session.State = CsMatchState.Finished;
             // 记下给出结论的时刻: 结算后的强制回城以它为准, 与房间是否关掉无关
             session.SettledAt = Time.realtimeSinceStartup;
-            session.MyRerollVoteActive = false;
-            session.OppRerollVoteActive = false;
+            session.ClearAllVotes();
 
             // 结束音效: 作废局不播 (作废由断线音单独负责)
             if (!isVoid)
@@ -513,7 +550,7 @@ namespace PeakCSR
             bool wasPlacement = profile.Record.TotalGames < EloEngine.PlacementMatchesCount;
 
             SettlementDetail detail = isVoid
-                ? profile.RecordVoid(session.Format, session.Ascent, session.Route, reason)
+                ? profile.RecordVoid(session.Format, session.Ascent, session.Route, reason, session.Playstyle)
                 : profile.RecordMatchResultDetailed(
                     session.OpponentSteamId,
                     session.OpponentElo,
@@ -523,7 +560,10 @@ namespace PeakCSR
                     session.Route,
                     session.IsRatedMatch,
                     session.MyBestProgress,
-                    session.OppBestProgress);
+                    session.OppBestProgress,
+                    session.Playstyle,
+                    session.SelfEnteredNadir,
+                    session.OppEnteredNadir);
 
             // 自方登顶播报 (带上真实完赛用时): 只有真的登顶完赛才播,
             // 对手 DNF/投降 拿下的胜利不算登顶
@@ -545,7 +585,8 @@ namespace PeakCSR
             // 快照必须当次构建、当次使用: 上报要带这一局的精确分段,
             // 不能等到协程里再回头读 PostMatchReportView.LastPostMatch
             // (那时可能已被下一局覆盖)
-            CsrPostMatchData postData = BuildPostMatchData(session, iWon, reason, detail, wasPlacement, isVoid, selfSummited);
+            CsrPostMatchData postData = PostMatchReportFactory.BuildPostMatchData(
+                _gw, session, iWon, reason, detail, wasPlacement, isVoid, selfSummited);
             // 采集与归档是一次性的: 放在这里显式执行, 不在 Build 里偷偷做
             PersistPostMatch(postData);
 
@@ -591,297 +632,124 @@ namespace PeakCSR
                     durationMs = session.SelfPeakMs > 0 ? session.SelfPeakMs : _gw.TimerElapsedMs;
                 }
                 // 我方分段随战报一起上送, 让对方也能回看我的赛段
-                List<CloudSplitDto> mySplits = BuildSplitPayload(postData);
+                List<CloudSplitDto> mySplits = PostMatchReportFactory.BuildSplitPayload(postData);
                 // RANKED 完整性摘要: 只在"我方真的登顶完赛"时采纳
                 MatchIntegritySummary integrity = selfSummited
                     ? _gw.AuthoritativeRunIntegrity(session.Seed, session.LevelIndex)
                     : null;
-                _owner.Ladder.SubmitSignedMatchReport(
-                    session.InviteCode,
-                    session.OpponentSteamId,
-                    session.OpponentName,
-                    session.OpponentElo,
-                    winnerSteamId,
-                    session.Seed,
-                    session.LevelIndex,
-                    session.Ascent,
-                    session.Format,
-                    session.Route,
-                    durationMs,
-                    session.MyBestProgress,
-                    session.OppBestProgress,
-                    false,
-                    "",
-                    mySplits,
-                    integrity
-                );
+                _owner.Ladder.SubmitSignedMatchReport(new MatchReportRequest
+                {
+                    InviteCode = session.InviteCode,
+                    OpponentSteamId = session.OpponentSteamId,
+                    OpponentName = session.OpponentName,
+                    OpponentElo = session.OpponentElo,
+                    WinnerSteamId = winnerSteamId,
+                    Seed = session.Seed,
+                    LevelIndex = session.LevelIndex,
+                    Ascent = session.Ascent,
+                    Format = session.Format,
+                    Route = session.Route,
+                    DurationMs = durationMs,
+                    MyProgress01 = session.MyBestProgress,
+                    OppProgress01 = session.OppBestProgress,
+                    IsVoid = false,
+                    VoidReason = "",
+                    Playstyle = session.Playstyle,
+                    SeedType = session.SeedType,
+                    SelfEnteredNadir = session.SelfEnteredNadir,
+                    OppEnteredNadir = session.OppEnteredNadir,
+                    MySplits = mySplits,
+                    Integrity = integrity
+                });
             }
 
             session.Notify();
         }
 
-        // 战报快照 -> 云端分段落库格式
-        // 只保留精确记录且已到达的段; 估算段精度不足, 回看时会误导
-        private static List<CloudSplitDto> BuildSplitPayload(CsrPostMatchData data)
+
+
+        // 战报已弹出后对手分段才补齐 (SPLIT / PEAK 包晚到): 就地更新快照并重绘分段表
+        public static void RefreshOpponentSplitsInPostMatch(MatchSession session)
         {
-            if (data == null || data.Splits == null || data.Splits.Count == 0) return null;
-            List<CloudSplitDto> list = new List<CloudSplitDto>();
-            for (int i = 0; i < data.Splits.Count; i++)
-            {
-                CsrSplitRow row = data.Splits[i];
-                if (row == null || !row.MyReached) continue;
-                if (row.MyMs <= 0) continue;
-                list.Add(new CloudSplitDto
-                {
-                    Key = row.Key ?? "",
-                    SegMs = row.MySegMs,
-                    CumMs = row.MyMs,
-                    Estimated = row.MyEstimated,
-                    Reached = true
-                });
-            }
-            return list.Count > 0 ? list : null;
-        }
+            if (session == null) return;
+            CsrPostMatchData data = PostMatchSnapshotStore.Last;
+            if (data == null) return;
+            if (!string.Equals(data.InviteCode ?? "", session.InviteCode ?? "", StringComparison.OrdinalIgnoreCase)
+                || data.Seed != session.Seed) return;
+            if (string.IsNullOrEmpty(session.OpponentSteamId)) return;
 
-        // 战报快照构建 (原 BuildPostMatchData 原样迁移)
-        // 返回构建出的快照, 让调用方能直接用于上报, 避免回头读全局单例
-        private CsrPostMatchData BuildPostMatchData(MatchSession session, bool iWon, string reason, SettlementDetail detail, bool wasPlacement, bool isVoid, bool selfSummited)
-        {
-            CsrPostMatchData data = new CsrPostMatchData
-            {
-                IWon = iWon,
-                IsVoid = isVoid,
-                // 只有真的登顶完赛才算有效成绩: PB 采集与云端 duration_ms 都依赖这一位
-                SelfSummited = selfSummited,
-                IsRatedMatch = session.IsRatedMatch,
-                Reason = reason,
-                OpponentName = session.OpponentName,
-                OpponentElo = session.OpponentElo,
-                InviteCode = session.InviteCode,
-                LevelIndex = session.LevelIndex,
-                Seed = session.Seed,
-                Ascent = session.Ascent,
-                // 冲刺局的群系归属要靠路线号反查, 随快照一起带走
-                Route = session.Route,
-                Format = session.Format,
-                OldElo = detail.OldElo,
-                NewElo = detail.NewElo,
-                TotalDelta = detail.TotalDelta,
-                BaseDelta = detail.BaseDelta,
-                ProgressBonus = detail.ProgressBonus,
-                // 本地这次真的算过三项修正, 回看时可以直接复用
-                HasBreakdown = true,
-                // 保底/上限钳制修正与保底下限: 战报明细行"保底/倍率修正"依赖这两项
-                FloorAdjust = detail.FloorAdjust,
-                MinWinDelta = detail.MinWinDelta,
-                MyProgress = session.MyBestProgress,
-                OppProgress = session.OppBestProgress,
-                ModeMultiplier = detail.ModeMultiplier,
-                IsPlacement = wasPlacement,
-                OldTier = detail.OldTierFull,
-                NewTier = detail.NewTierFull,
-                AntiBoostNote = detail.AntiBoostNote,
-                CreatedAt = Time.realtimeSinceStartup,
-                CreatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-            };
-            data.BiomeLabel = _gw.GetBiomeLabel(session.LevelIndex) ?? "";
-
-            // 分段数据: 本地走篝火事件, 对手走索引投影, 统一成"段名 + 累计用时"
-            List<SplitEntry> mySplits = new List<SplitEntry>();
-            List<SplitEntry> oppSplits = new List<SplitEntry>();
-            session.RebuildSplits(mySplits, oppSplits);
-
-            // RANKED 权威数据的总开关: 只有"我方确认完赛且本局未作废"才采纳
-            //
-            // selfSummited 是最终判据 (已含 iWon 与 SelfPeaked), 而 DNF/作废局必须
-            // 一律不采纳: 那两种情况下 RANKED 的 LastRunRecord 可能是上一局的残留,
-            // 或者本局根本没跑完, 拿来覆盖会把半途分段伪造成完赛成绩
-            bool useRanked = selfSummited && !isVoid;
-
-            // 汇总总用时: RANKED 的 RunRecord.TotalMs 是唯一权威
-            // 但 TotalMs 与计时器同源, 计时器被重置过它也是截短值, 同样要过墙钟下限校验
-            long rankedMs = useRanked ? _gw.AuthoritativeRunMs(session.Seed, session.LevelIndex) : 0L;
-            if (rankedMs > 0) rankedMs = session.SanitizePeakMs(rankedMs);
-            if (rankedMs > 0)
-            {
-                data.MyTotalMs = rankedMs;
-            }
-            else if (session.SelfPeakMs > 0)
-            {
-                data.MyTotalMs = session.SelfPeakMs;
-            }
-            else if (mySplits.Count > 0)
-            {
-                data.MyTotalMs = mySplits[mySplits.Count - 1].ElapsedMs;
-            }
-            if (session.OppPeakMs > 0)
-            {
-                data.OppTotalMs = session.OppPeakMs;
-            }
-            else if (oppSplits.Count > 0)
-            {
-                data.OppTotalMs = oppSplits[oppSplits.Count - 1].ElapsedMs;
-            }
-
-            // 构建段对照表: 以段模型为准, 双方按"绝对进度点索引"对齐
-            List<BiomeSegment> segments = new List<BiomeSegment>();
-            try { segments = session.BuildRouteSegments(); }
-            catch { }
-
-            // RANKED 权威分段: 段名 -> 累计用时
-            // 只作为覆盖源, 段名对不上就完全不影响原有逻辑; useRanked 为假时整块跳过
-            Dictionary<string, long> rankedByKey = new Dictionary<string, long>();
             try
             {
-                List<RankedSplitRaw> rankedSplits = useRanked
-                    ? _gw.AuthoritativeRunSplits(session.Seed, session.LevelIndex)
-                    : null;
-                if (rankedSplits != null)
+                List<SplitEntry> oppSplits = session.Splits.Export(session.OpponentSteamId);
+                Dictionary<int, SplitEntry> oppByIndex = new Dictionary<int, SplitEntry>();
+                for (int i = 0; i < oppSplits.Count; i++) oppByIndex[oppSplits[i].AbsoluteIndex] = oppSplits[i];
+
+                List<BiomeSegment> segments = new List<BiomeSegment>();
+                try { segments = session.BuildRouteSegments(); }
+                catch { }
+
+                // 统一按当前快照重建对手半边, 并按顺序重算单段用时
+                long oppPrev = 0L;
+                for (int i = 0; i < data.Splits.Count; i++)
                 {
-                    for (int i = 0; i < rankedSplits.Count; i++)
+                    CsrSplitRow row = data.Splits[i];
+                    if (row == null) continue;
+
+                    int keyIndex = i;
+                    if (i < segments.Count && segments[i].LastPointIdx >= 0)
                     {
-                        string key = BiomeSegmenter.NormalizeTitle(rankedSplits[i].SegmentName);
-                        if (string.IsNullOrEmpty(key)) continue;
-                        long ms = rankedSplits[i].ElapsedMs;
-                        if (ms <= 0) continue;
-                        // 同名段只认最后一次出现 (完整链路以完成时刻为准)
-                        rankedByKey[key] = ms;
+                        keyIndex = segments[i].LastPointIdx;
                     }
-                }
-            }
-            catch { }
-
-            // 段终点索引 -> 各自 SplitEntry
-            Dictionary<int, SplitEntry> myByIndex = new Dictionary<int, SplitEntry>();
-            for (int i = 0; i < mySplits.Count; i++) myByIndex[mySplits[i].AbsoluteIndex] = mySplits[i];
-            Dictionary<int, SplitEntry> oppByIndex = new Dictionary<int, SplitEntry>();
-            for (int i = 0; i < oppSplits.Count; i++) oppByIndex[oppSplits[i].AbsoluteIndex] = oppSplits[i];
-
-            // 段边界进度: 只认赛中固化的快照
-            SegmentProgressPlan plan = session.CurrentSegmentPlan;
-
-            int count = segments.Count;
-            if (count == 0) count = Mathf.Max(mySplits.Count, oppSplits.Count);
-
-            // 单段用时
-            long myPrev = 0L;
-            long oppPrev = 0L;
-            for (int i = 0; i < count; i++)
-            {
-                CsrSplitRow row = new CsrSplitRow();
-                // 段模型里的 keyIndex 是该段最后一个进度点索引
-                int keyIndex = i;
-                if (i < segments.Count && !string.IsNullOrEmpty(segments[i].Key))
-                {
-                    // 显示用中文名, 匹配用英文 key (best time 字典仍按英文 key 存)
-                    row.Label = BiomeSegmenter.LocalizeKey(segments[i].Key);
-                    row.Key = segments[i].Key;
-                    row.IsFinal = segments[i].IsFinal;
-                    keyIndex = segments[i].LastPointIdx;
-                }
-                else if (i < mySplits.Count && !string.IsNullOrEmpty(mySplits[i].Key))
-                {
-                    row.Label = BiomeSegmenter.LocalizeKey(mySplits[i].Key);
-                    row.Key = mySplits[i].Key;
-                    keyIndex = mySplits[i].AbsoluteIndex;
-                }
-                else if (i < oppSplits.Count && !string.IsNullOrEmpty(oppSplits[i].Key))
-                {
-                    row.Label = BiomeSegmenter.LocalizeKey(oppSplits[i].Key);
-                    row.Key = oppSplits[i].Key;
-                    keyIndex = oppSplits[i].AbsoluteIndex;
-                }
-                else
-                {
-                    row.Label = "SEG " + (i + 1);
-                }
-
-                SplitEntry mine;
-                if (myByIndex.TryGetValue(keyIndex, out mine))
-                {
-                    row.MyMs = mine.ElapsedMs;
-                    row.MyEstimated = mine.Estimated;
-                    row.MyReached = true;
-                }
-                SplitEntry theirs;
-                if (oppByIndex.TryGetValue(keyIndex, out theirs))
-                {
-                    row.OppMs = theirs.ElapsedMs;
-                    row.OppEstimated = theirs.Estimated;
-                    row.OppReached = true;
-                }
-
-                // RANKED 权威分段覆盖: 段名与进度点 title 同源, 命中即用它的累计用时
-                // 只覆盖"已到达"的段; 单段耗时仍走下面的通用相减逻辑, 不在这里算
-                long rankedSegMs;
-                if (rankedByKey.TryGetValue(row.Key ?? "", out rankedSegMs) && rankedSegMs > 0)
-                {
-                    row.MyMs = rankedSegMs;
-                    row.MyReached = true;
-                    row.MyEstimated = false;
-                }
-
-                // 终段权威覆盖: 完赛用时就是这一段终点的定义, 无条件覆盖
-                // 我方优先用 RANKED 的 TotalMs (与排行榜同源), 退回 SelfPeakMs
-                if (row.IsFinal)
-                {
-                    long myFinalMs = rankedMs > 0 ? rankedMs : session.SelfPeakMs;
-                    if (myFinalMs > 0)
+                    else if (i < oppSplits.Count)
                     {
-                        row.MyMs = myFinalMs;
-                        row.MyReached = true;
-                        row.MyEstimated = false;
+                        keyIndex = oppSplits[i].AbsoluteIndex;
                     }
-                    if (session.OppPeakMs > 0)
+
+                    SplitEntry theirs;
+                    if (oppByIndex.TryGetValue(keyIndex, out theirs))
+                    {
+                        row.OppMs = theirs.ElapsedMs;
+                        row.OppEstimated = theirs.Estimated;
+                        row.OppReached = true;
+                    }
+
+                    if (row.IsFinal && session.OppPeakMs > 0)
                     {
                         row.OppMs = session.OppPeakMs;
                         row.OppReached = true;
                         row.OppEstimated = false;
                     }
-                }
 
-                // 单段用时: 本段累计减上一段累计。
-                // 相减 <= 0 说明这一段没有独立打卡 (多段共用同一时刻), 只能标"未记录",
-                // 绝不能退回成本段累计值 —— 那样会把总用时伪造成最后一程的单段耗时。
-                if (row.MyReached)
-                {
-                    long seg = row.MyMs - myPrev;
-                    row.MySegMs = seg > 0 ? seg : 0L;
-                    myPrev = row.MyMs;
-                }
-                else
-                {
-                    row.MySegMs = 0L;
-                }
-                if (row.OppReached)
-                {
-                    long seg = row.OppMs - oppPrev;
-                    row.OppSegMs = seg > 0 ? seg : 0L;
-                    oppPrev = row.OppMs;
-                }
-                else
-                {
-                    row.OppSegMs = 0L;
-                }
-
-                // 未到达时补算段内爬升比例
-                if (i < segments.Count && plan.Valid && plan.Count == segments.Count)
-                {
-                    if (!row.MyReached)
+                    if (row.OppReached)
                     {
-                        row.MyFraction = plan.FractionWithin(i, plan.ProgressToCost(data.MyProgress));
+                        long seg = row.OppMs - oppPrev;
+                        row.OppSegMs = seg > 0 ? seg : 0L;
+                        oppPrev = row.OppMs;
                     }
-                    if (!row.OppReached)
+                    else
                     {
-                        row.OppFraction = plan.FractionWithin(i, plan.ProgressToCost(data.OppProgress));
+                        row.OppSegMs = 0L;
                     }
                 }
 
-                data.Splits.Add(row);
+                if (session.OppPeakMs > 0) data.OppTotalMs = session.OppPeakMs;
+
+                // 归档同步更新: 否则从历史回看时对手半边还是旧的
+                try
+                {
+                    LocalReportArchive archive = LocalReportArchive.Instance;
+                    if (archive != null) archive.Append(data);
+                }
+                catch
+                {
+                }
+
+                EventBus.PublishPostMatchSplitsRepaint();
             }
-
-            PostMatchReportView.LastPostMatch = data;
-            return data;
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 战报对手分段刷新失败: " + ex.Message);
+            }
         }
 
         // 取走本局真实突破的 PB 并交给 toast 播放

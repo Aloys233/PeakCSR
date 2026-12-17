@@ -60,7 +60,7 @@ function limitFor(bucket) {
 export async function enforceReadRateLimit(env, ip, endpoint, subject) {
   const subBucket = SUBJECT_ENDPOINTS[endpoint];
   if (subBucket && subject) {
-    const sub = await enforceRateLimit(env, subBucket, String(subject));
+    const sub = await enforceRateLimit(env, subBucket, endpoint + "|" + String(subject));
     if (!sub.ok) return sub;
   }
   return enforceRateLimit(env, "read", ip);

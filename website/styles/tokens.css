@@ -177,8 +177,8 @@
   --dim: #4c5973;
   --faint: #6b7892;
   --rule: rgba(18, 26, 47, .14);
-  --accent: #e86200;
-  --accent-hi: #cf5300;
+  --accent: #c44d00;
+  --accent-hi: #a63f00;
   --accent-ink: #ffffff;
   --band: #2f57cb;
   --band-hi: #4770e3;
@@ -233,24 +233,24 @@
   --error-border: rgba(220, 38, 38, .35);
   --shimmer-color: rgba(18, 26, 47, .055);
 
-  /* Tier & biome colors (light — high contrast on white/paper) */
+  /* Tier & biome colors (light — WCAG AA >= 4.5:1 on white, tinted chips & inset) */
   --tier-sherpa: #7e22ce;
-  --tier-alpinist: #0284c7;
+  --tier-alpinist: #0369a1;
   --tier-climber: #15803d;
-  --tier-hiker: #c26a00;
+  --tier-hiker: #9a4f00;
   --tier-scout: #334155;
-  --tier-tenderfoot: #64748b;
-  --biome-0: #b78103;
-  --biome-1: #1f8a4c;
-  --biome-2: #7c4f35;
-  --biome-3: #1d7ca6;
-  --biome-4: #c45b1d;
-  --biome-5: #be1e33;
+  --tier-tenderfoot: #475569;
+  --biome-0: #855b00;
+  --biome-1: #156f3c;
+  --biome-2: #73462d;
+  --biome-3: #0f658c;
+  --biome-4: #a3460f;
+  --biome-5: #b3192d;
   --biome-6: #8c2627;
-  --biome-7: #62468f;
-  --biome-8: #536079;
-  --biome-9: #2f57cb;
-  --biome-10: #4c64cc;
+  --biome-7: #5c4087;
+  --biome-8: #4b576e;
+  --biome-9: #2b50bd;
+  --biome-10: #3e55b8;
 
   /* Hero & charts (light) */
   --hero-border: rgba(18, 26, 47, .12);

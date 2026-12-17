@@ -4,7 +4,13 @@ import { sha256Hex16, SHARED_SALT } from "../lib/crypto.js";
 import { sanitizeNickname, sanitizePlayerName, NICK_COOLDOWN_MS } from "../domain/nickname.js";
 import { derivePreferences, normalizeCountry } from "../domain/preferences.js";
 import { describeTier } from "../domain/tier.js";
-import { PLAYER_COLUMNS, getOrCreatePlayer, isPlaceholderName, repairPlaceholderName } from "../db/players.js";
+import {
+  PLAYER_COLUMNS,
+  getOrCreatePlayer,
+  isPlaceholderName,
+  repairPlaceholderName,
+  invalidateNameRepairCache,
+} from "../db/players.js";
 import { clampSeedElo } from "../domain/rating.js";
 
 export async function handleProfile(url, env) {
@@ -131,6 +137,7 @@ export async function handleProfileUpdate(body, env) {
     try {
       await env.DB.prepare("UPDATE players SET player_name = ? WHERE steam_id = ?").bind(rawDisplayName, steamId).run();
       player.player_name = rawDisplayName;
+      invalidateNameRepairCache(steamId);
     } catch (e) {
       console.warn(`[profile] 自愈昵称失败 steamId=${steamId}: ${e && e.message ? e.message : e}`);
     }

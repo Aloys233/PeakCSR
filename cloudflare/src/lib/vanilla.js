@@ -135,7 +135,11 @@ export function parsePcsrMagicAutoEndMs(v) {
   if (format < 0 || format > 2) return null;
 
   const inRange =
-    format === 0 ? ascent >= -1 && ascent <= 0 : format === 1 ? ascent >= 1 && ascent <= 8 : ascent >= -1 && ascent <= 8;
+    format === 0
+      ? ascent >= -1 && ascent <= 0
+      : format === 1
+        ? ascent >= 1 && ascent <= 8
+        : ascent >= -1 && ascent <= 8;
   if (!inRange) return null;
 
   return { rated, playstyle, format, ascent };

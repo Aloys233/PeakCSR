@@ -130,6 +130,11 @@ function safeInsertName(name) {
 const REPAIR_MISS_TTL_MS = 5 * 60 * 1000;
 const _repairMissCache = new Map();
 
+// 新战报/档案/后台写入了该玩家的真实名时主动清掉负缓存, 让下一次读取立即可见
+export function invalidateNameRepairCache(steamId) {
+  if (steamId) _repairMissCache.delete(String(steamId));
+}
+
 // 玩家名被占位名污染后的自愈: 从历史战报里找回真名。
 export async function repairPlaceholderName(db, steamId) {
   const now = Date.now();

@@ -1,5 +1,5 @@
 import { integer, modeWinRate, record, streak } from "../../core/format.js";
-import { displayName, tierInfo } from "../../core/game.js";
+import { TIERS, displayName, tierInfo } from "../../core/game.js";
 import { esc, flag } from "../../core/dom.js";
 
 export function podium(entries) {
@@ -41,9 +41,5 @@ export function rankBoard(entries, offset = 0) {
 }
 
 export function tierLegend() {
-  const tiers = [
-    ["夏尔巴", "2000+", "#C084FC"], ["登山家", "1500+", "#55FFFF"], ["攀岩者", "1200+", "#55FF55"],
-    ["徒步者", "900+", "#FFAA00"], ["侦察兵", "600+", "#FFFFFF"], ["初学者", "0+", "#AAAAAA"]
-  ];
-  return `<div class="tier-legend" aria-label="段位划分">${tiers.map(([name, range, hex]) => `<span class="tier-chip"><i style="background:${hex}"></i>${name} <small>${range}</small></span>`).join("")}</div>`;
+  return `<div class="tier-legend" aria-label="段位划分">${TIERS.map((tier) => `<span class="tier-chip"><i style="background:${tier.hex}"></i>${esc(tier.name)} <small>${tier.floor}+</small></span>`).join("")}</div>`;
 }

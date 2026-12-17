@@ -3,7 +3,7 @@ import { jsonResp, clamp01, matchKey, isValidSteamId, parseMaybeInt } from "../l
 import { sha256Hex16, SHARED_SALT } from "../lib/crypto.js";
 import { clampSeedElo } from "../domain/rating.js";
 import { sanitizePlayerName } from "../domain/nickname.js";
-import { getOrCreatePlayer, playerSnapshot } from "../db/players.js";
+import { getOrCreatePlayer, playerSnapshot, isPlaceholderName, invalidateNameRepairCache } from "../db/players.js";
 import { settleEloOnDb, recordVoidSettlement } from "../db/settlement.js";
 import {
   fetchRaceState,
@@ -278,6 +278,43 @@ async function respWithSnapshot(env, steamId, payload, code = 200) {
   return jsonResp(profile ? Object.assign({}, payload, { profile }) : payload, code);
 }
 
+// 作废落库后的权威回读应答:
+// recordVoidSettlement 使用 INSERT OR IGNORE, 若并发中的正常结算抢先落库,
+// 必须按实际已提交的行返回 already_settled + 真实 delta, 绝不能误报 settled_void 让客户端丢弃补传
+async function replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, fallbackMethod, extra = {}) {
+  const committed = await env.DB.prepare("SELECT * FROM settled_matches WHERE match_key = ?").bind(key).first();
+  const rowIsVoid = !committed || !!committed.is_void;
+  const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
+  const rowIsWinner = !!committed && reporterId === committed.winner_steam_id;
+  return respWithSnapshot(
+    env,
+    reporterId,
+    Object.assign(
+      {
+        ok: true,
+        status: rowIsVoid ? "settled_void" : "already_settled",
+        verifyMethod: committed ? committed.verify_method : fallbackMethod,
+        isVoid: rowIsVoid,
+        elo: p.elo,
+        delta: rowIsVoid ? 0 : rowIsWinner ? committed.winner_delta : committed.loser_delta,
+      },
+      extra,
+    ),
+    200,
+  );
+}
+
+// 最佳努力审计留痕: 审计写入失败绝不能阻断权威结算结果返回
+async function tryWriteAudit(env, action, payloadObj, note, now) {
+  try {
+    await env.DB.prepare(`INSERT INTO admin_audit (action, payload, note, created_at) VALUES (?, ?, ?, ?)`)
+      .bind(action, JSON.stringify(payloadObj), note, now)
+      .run();
+  } catch (e) {
+    console.warn(`[report] 写入审计日志失败 action=${action}: ${e && e.message ? e.message : e}`);
+  }
+}
+
 // 后到上报者的分段补写
 async function mergeLateSplits(env, key, settledRow, reporterId, splitsJson, now) {
   if (!splitsJson || String(splitsJson).length <= 2) return;
@@ -516,6 +553,10 @@ export async function handleMatchReport(body, env) {
     )
     .run();
 
+  // 战报落库带入了真实姓名时立即清掉占位名自愈负缓存, 让档案/历史立刻捞得到真名
+  if (!isPlaceholderName(reporterName)) invalidateNameRepairCache(reporterId);
+  if (!isPlaceholderName(opponentName)) invalidateNameRepairCache(opponentId);
+
   // 赛制对应的完赛时长物理下限 (在最终确定胜者用时 settledDurationMs 后再复核)
   const durFloorMs = format === 2 ? 60 * 1000 : 5 * 60 * 1000;
 
@@ -540,21 +581,10 @@ export async function handleMatchReport(body, env) {
       "integrity_blocked:" + integrity.reason,
       playstyle,
       seedType,
+      reporterEnteredNadir,
+      opponentEnteredNadir,
     );
-    const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-    return respWithSnapshot(
-      env,
-      reporterId,
-      {
-        ok: true,
-        status: "settled_void",
-        verifyMethod: "integrity_blocked",
-        isVoid: true,
-        elo: p.elo,
-        delta: 0,
-      },
-      200,
-    );
+    return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "integrity_blocked");
   }
 
   // 作废局优先: 只要有一方申报作废, 本局就按作废落库, 双方都不加减分。
@@ -578,26 +608,10 @@ export async function handleMatchReport(body, env) {
       "client_void:" + (voidReason || "unknown"),
       playstyle,
       seedType,
+      reporterEnteredNadir,
+      opponentEnteredNadir,
     );
-
-    // 回读"库里真正的那一行"再应答
-    const committed = await env.DB.prepare("SELECT * FROM settled_matches WHERE match_key = ?").bind(key).first();
-    const rowIsVoid = !committed || !!committed.is_void;
-    const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-    const rowIsWinner = !!committed && reporterId === committed.winner_steam_id;
-    return respWithSnapshot(
-      env,
-      reporterId,
-      {
-        ok: true,
-        status: rowIsVoid ? "settled_void" : "already_settled",
-        verifyMethod: committed ? committed.verify_method : "client_void",
-        isVoid: rowIsVoid,
-        elo: p.elo,
-        delta: rowIsVoid ? 0 : rowIsWinner ? committed.winner_delta : committed.loser_delta,
-      },
-      200,
-    );
+    return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "client_void");
   }
 
   // 验证通道 A: 对手也上报了同一房间同一局, 且 winner 一致
@@ -666,20 +680,7 @@ export async function handleMatchReport(body, env) {
       reporterEnteredNadir,
       opponentEnteredNadir,
     );
-    const pr = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-    return respWithSnapshot(
-      env,
-      reporterId,
-      {
-        ok: true,
-        status: "settled_void",
-        verifyMethod: rejectMethod,
-        isVoid: true,
-        elo: pr.elo,
-        delta: 0,
-      },
-      200,
-    );
+    return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, rejectMethod);
   }
   if (
     roomIdentity.available &&
@@ -687,7 +688,9 @@ export async function handleMatchReport(body, env) {
     (roomIdentity.format !== format || roomIdentity.ascent !== ascent || roomIdentity.playstyle !== playstyle)
   ) {
     const mismatchReason = `room_ruleset_mismatch(room=${roomIdentity.format}/${roomIdentity.ascent}/${roomIdentity.playstyle},rep=${format}/${ascent}/${playstyle})`;
-    console.warn(`[report] 拒绝结算 (上报赛制/天阶/玩法与房间魔数不符) key=${key} ${mismatchReason} reporter=${reporterId}`);
+    console.warn(
+      `[report] 拒绝结算 (上报赛制/天阶/玩法与房间魔数不符) key=${key} ${mismatchReason} reporter=${reporterId}`,
+    );
     await recordVoidSettlement(
       env.DB,
       key,
@@ -709,20 +712,7 @@ export async function handleMatchReport(body, env) {
       reporterEnteredNadir,
       opponentEnteredNadir,
     );
-    const pr = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-    return respWithSnapshot(
-      env,
-      reporterId,
-      {
-        ok: true,
-        status: "settled_void",
-        verifyMethod: "room_ruleset_mismatch",
-        isVoid: true,
-        elo: pr.elo,
-        delta: 0,
-      },
-      200,
-    );
+    return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "room_ruleset_mismatch");
   }
 
   // 自定义规则前置闸: 必须在双端共识之前
@@ -751,21 +741,96 @@ export async function handleMatchReport(body, env) {
       "custom_rules_blocked:" + rulesCheck.reason,
       playstyle,
       seedType,
+      reporterEnteredNadir,
+      opponentEnteredNadir,
     );
-    const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-    return respWithSnapshot(
-      env,
-      reporterId,
-      {
-        ok: true,
-        status: "settled_void",
-        verifyMethod: "custom_rules_blocked",
-        isVoid: true,
-        elo: p.elo,
-        delta: 0,
-      },
-      200,
-    );
+    return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "custom_rules_blocked");
+  }
+
+  // 前置互指校验 (早于所有胜负验证通道 A/B/C/D):
+  //   1) 若对手已提交互指作废票, 绝不能被上游交叉验证或自报认负绕过
+  //   2) 若双方互指且指向同一胜者但 format/ascent/playstyle/route 冲突, 无论谁先上报都拒绝单方结算
+  if (oppReport && oppReport.opponent_steam_id === reporterId) {
+    if (oppReport.is_void) {
+      await recordVoidSettlement(
+        env.DB,
+        key,
+        inviteCode,
+        seed,
+        reporterId,
+        opponentId,
+        levelIndex,
+        ascent,
+        format,
+        route,
+        durationMs,
+        reporterProgress,
+        opponentProgress,
+        now,
+        "opponent_reported_void",
+        playstyle,
+        seedType,
+        reporterEnteredNadir,
+        opponentEnteredNadir,
+      );
+      return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "opponent_reported_void");
+    }
+    const sameWinner = !!winnerId && oppReport.winner_steam_id === winnerId;
+    const rulesetConflict =
+      Number(oppReport.format) !== format ||
+      Number(oppReport.ascent) !== ascent ||
+      Number(oppReport.playstyle || 0) !== playstyle ||
+      Number(oppReport.route) !== route;
+    if (sameWinner && rulesetConflict) {
+      console.warn(
+        `[report] 双方赛制参数冲突 key=${key} rep=${format}/${ascent}/${playstyle}/${route} ` +
+          `opp=${oppReport.format}/${oppReport.ascent}/${oppReport.playstyle || 0}/${oppReport.route}`,
+      );
+      await tryWriteAudit(
+        env,
+        "report_ruleset_conflict",
+        {
+          key,
+          inviteCode,
+          seed,
+          reporterId,
+          opponentId,
+          reporterRuleset: { format, ascent, playstyle, route },
+          opponentRuleset: {
+            format: Number(oppReport.format),
+            ascent: Number(oppReport.ascent),
+            playstyle: Number(oppReport.playstyle || 0),
+            route: Number(oppReport.route),
+          },
+        },
+        "双方上报的赛制/天阶/玩法/路线参数不一致, 已拒绝单方结算并作废",
+        now,
+      );
+      await recordVoidSettlement(
+        env.DB,
+        key,
+        inviteCode,
+        seed,
+        reporterId,
+        opponentId,
+        levelIndex,
+        ascent,
+        format,
+        route,
+        durationMs,
+        reporterProgress,
+        opponentProgress,
+        now,
+        "ruleset_mismatch",
+        playstyle,
+        seedType,
+        reporterEnteredNadir,
+        opponentEnteredNadir,
+      );
+      return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "ruleset_mismatch", {
+        needsReview: true,
+      });
+    }
   }
 
   // 共识要求双方报告互指, 且计分相关的赛制参数必须一致
@@ -895,21 +960,10 @@ export async function handleMatchReport(body, env) {
           verdict.voidReason,
           playstyle,
           seedType,
+          reporterEnteredNadir,
+          opponentEnteredNadir,
         );
-        const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-        return respWithSnapshot(
-          env,
-          reporterId,
-          {
-            ok: true,
-            status: "settled_void",
-            verifyMethod: "self_win_unresolvable",
-            isVoid: true,
-            elo: p.elo,
-            delta: 0,
-          },
-          200,
-        );
+        return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "self_win_unresolvable");
       }
 
       // 仲裁出唯一胜者: 进度与用时按"谁是胜者"重新映射
@@ -958,113 +1012,6 @@ export async function handleMatchReport(body, env) {
       winnerEnteredNadir = reporterEnteredNadir;
       loserEnteredNadir = opponentEnteredNadir;
       settledDurationMs = durationMs;
-    } else if (oppReport.is_void) {
-      // 对手已上报作废: 不可越过对手作废主张强行判胜, 统一按作废落库
-      await recordVoidSettlement(
-        env.DB,
-        key,
-        inviteCode,
-        seed,
-        reporterId,
-        opponentId,
-        levelIndex,
-        ascent,
-        format,
-        route,
-        durationMs,
-        reporterProgress,
-        opponentProgress,
-        now,
-        "opponent_reported_void",
-        playstyle,
-        seedType,
-        reporterEnteredNadir,
-        opponentEnteredNadir,
-      );
-      const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-      return respWithSnapshot(
-        env,
-        reporterId,
-        {
-          ok: true,
-          status: "settled_void",
-          verifyMethod: "opponent_reported_void",
-          isVoid: true,
-          elo: p.elo,
-          delta: 0,
-        },
-        200,
-      );
-    } else if (
-      oppReport.opponent_steam_id === reporterId &&
-      oppReport.winner_steam_id === reporterId &&
-      (Number(oppReport.format) !== format ||
-        Number(oppReport.ascent) !== ascent ||
-        Number(oppReport.playstyle || 0) !== playstyle ||
-        Number(oppReport.route) !== route)
-    ) {
-      // 双方均指向同一胜者但赛制/天阶/玩法/路线参数冲突: 拒绝按单方篡改参数结算, 作废并记审计
-      console.warn(
-        `[report] 双方赛制参数冲突 key=${key} rep=${format}/${ascent}/${playstyle}/${route} ` +
-          `opp=${oppReport.format}/${oppReport.ascent}/${oppReport.playstyle || 0}/${oppReport.route}`,
-      );
-      await env.DB.prepare(`INSERT INTO admin_audit (action, payload, note, created_at) VALUES (?, ?, ?, ?)`)
-        .bind(
-          "report_ruleset_conflict",
-          JSON.stringify({
-            key,
-            inviteCode,
-            seed,
-            reporterId,
-            opponentId,
-            reporterRuleset: { format, ascent, playstyle, route },
-            opponentRuleset: {
-              format: Number(oppReport.format),
-              ascent: Number(oppReport.ascent),
-              playstyle: Number(oppReport.playstyle || 0),
-              route: Number(oppReport.route),
-            },
-          }),
-          "双方上报的赛制/天阶/玩法/路线参数不一致, 已拒绝单方结算并作废",
-          now,
-        )
-        .run();
-      await recordVoidSettlement(
-        env.DB,
-        key,
-        inviteCode,
-        seed,
-        reporterId,
-        opponentId,
-        levelIndex,
-        ascent,
-        format,
-        route,
-        durationMs,
-        reporterProgress,
-        opponentProgress,
-        now,
-        "ruleset_mismatch",
-        playstyle,
-        seedType,
-        reporterEnteredNadir,
-        opponentEnteredNadir,
-      );
-      const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-      return respWithSnapshot(
-        env,
-        reporterId,
-        {
-          ok: true,
-          status: "settled_void",
-          verifyMethod: "ruleset_mismatch",
-          isVoid: true,
-          needsReview: true,
-          elo: p.elo,
-          delta: 0,
-        },
-        200,
-      );
     } else {
       // 对手上报指向第三人或无明确胜者: 同样必须受冷却窗口约束, 不可立即单方判胜
       const mine = await env.DB.prepare(
@@ -1161,21 +1108,10 @@ export async function handleMatchReport(body, env) {
       `duration_impossible:${settledDurationMs}<${durFloorMs}`,
       playstyle,
       seedType,
+      reporterEnteredNadir,
+      opponentEnteredNadir,
     );
-    const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
-    return respWithSnapshot(
-      env,
-      reporterId,
-      {
-        ok: true,
-        status: "settled_void",
-        verifyMethod: "duration_impossible",
-        isVoid: true,
-        elo: p.elo,
-        delta: 0,
-      },
-      200,
-    );
+    return replyCommittedVoid(env, key, reporterId, reporterName, reporterSeedElo, "duration_impossible");
   }
 
   // 其余可疑信号只追加标记, 不拒绝结算
@@ -1220,24 +1156,23 @@ export async function handleMatchReport(body, env) {
     await mergeLateSplits(env, key, settled, reporterId, mySplitsJson, now0());
     const claimsOpposite = !settled.is_void && !!winnerId && winnerId !== settled.winner_steam_id;
     if (claimsOpposite) {
-      await env.DB.prepare(`INSERT INTO admin_audit (action, payload, note, created_at) VALUES (?, ?, ?, ?)`)
-        .bind(
-          "settlement_conflict",
-          JSON.stringify({
-            key,
-            inviteCode,
-            seed,
-            reporterId,
-            claimedWinner: winnerId,
-            settledWinner: settled.winner_steam_id,
-            reporterDurationMs: durationMs,
-            settledDurationMs: Number(settled.duration_ms) || 0,
-            verifyMethod: settled.verify_method,
-          }),
-          "并发结算时双方对胜负主张相反, 需人工复核是否回溯改判",
-          now0(),
-        )
-        .run();
+      await tryWriteAudit(
+        env,
+        "settlement_conflict",
+        {
+          key,
+          inviteCode,
+          seed,
+          reporterId,
+          claimedWinner: winnerId,
+          settledWinner: settled.winner_steam_id,
+          reporterDurationMs: durationMs,
+          settledDurationMs: Number(settled.duration_ms) || 0,
+          verifyMethod: settled.verify_method,
+        },
+        "并发结算时双方对胜负主张相反, 需人工复核是否回溯改判",
+        now0(),
+      );
     }
     const p = await getOrCreatePlayer(env.DB, reporterId, reporterName, reporterSeedElo);
     const isWinner = reporterId === settled.winner_steam_id;

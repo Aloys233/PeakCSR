@@ -24,7 +24,11 @@ function clampPlaystyle(raw) {
 }
 
 function normalizeView(raw) {
-  return String(raw || "").trim().toLowerCase() === "avg" ? "avg" : "best";
+  return String(raw || "")
+    .trim()
+    .toLowerCase() === "avg"
+    ? "avg"
+    : "best";
 }
 
 // 取两个候选路径里更小的正数; 都为 0 返回 0 (缺候选)
@@ -54,15 +58,11 @@ function normalizeEntry(row, rank) {
 // 冲刺 / 赛段顶部的 8 个主群系榜首
 async function fetchOverview(env, category, playstyle, view) {
   const avg = view === "avg";
-  const valueExpr = avg
-    ? "CAST(pp.total_ms / pp.finishes AS INTEGER) AS value_ms"
-    : "pp.time_ms AS value_ms";
+  const valueExpr = avg ? "CAST(pp.total_ms / pp.finishes AS INTEGER) AS value_ms" : "pp.time_ms AS value_ms";
   const orderExpr = avg
     ? "(pp.total_ms * 1.0 / pp.finishes) ASC, pp.finishes DESC, pp.steam_id ASC"
     : "pp.time_ms ASC, pp.achieved_at ASC, pp.steam_id ASC";
-  const validWhere = avg
-    ? "pp.finishes > 0 AND pp.total_ms > 0"
-    : "pp.time_ms > 0";
+  const validWhere = avg ? "pp.finishes > 0 AND pp.total_ms > 0" : "pp.time_ms > 0";
 
   const sql = `
     SELECT * FROM (
@@ -79,9 +79,7 @@ async function fetchOverview(env, category, playstyle, view) {
     ) WHERE rn = 1
     ORDER BY sub_key ASC`;
 
-  const res = await env.DB.prepare(sql)
-    .bind(category, playstyle, OVERVIEW_SUBKEY_MIN, OVERVIEW_SUBKEY_MAX)
-    .all();
+  const res = await env.DB.prepare(sql).bind(category, playstyle, OVERVIEW_SUBKEY_MIN, OVERVIEW_SUBKEY_MAX).all();
   const rows = (res && res.results) || [];
   return rows.map(function (r) {
     return {
@@ -101,18 +99,13 @@ async function fetchOverview(env, category, playstyle, view) {
 // 全山 / 天阶 / 冲刺 / 赛段的常规单项排序
 async function handleRegularBoard(url, env, category, subKey, playstyle, view, limit, offset) {
   const avg = view === "avg";
-  const valueExpr = avg
-    ? "CAST(pp.total_ms / pp.finishes AS INTEGER) AS value_ms"
-    : "pp.time_ms AS value_ms";
-  const validWhere = avg
-    ? "pp.finishes > 0 AND pp.total_ms > 0"
-    : "pp.time_ms > 0";
+  const valueExpr = avg ? "CAST(pp.total_ms / pp.finishes AS INTEGER) AS value_ms" : "pp.time_ms AS value_ms";
+  const validWhere = avg ? "pp.finishes > 0 AND pp.total_ms > 0" : "pp.time_ms > 0";
   const orderExpr = avg
     ? "(pp.total_ms * 1.0 / pp.finishes) ASC, pp.finishes DESC, pp.steam_id ASC"
     : "pp.time_ms ASC, pp.achieved_at ASC, pp.steam_id ASC";
 
-  const whereSql =
-    "pp.category = ? AND pp.sub_key = ? AND pp.playstyle = ? AND " + validWhere;
+  const whereSql = "pp.category = ? AND pp.sub_key = ? AND pp.playstyle = ? AND " + validWhere;
 
   const [listRes, countRes] = await Promise.all([
     env.DB.prepare(
@@ -139,10 +132,7 @@ async function handleRegularBoard(url, env, category, subKey, playstyle, view, l
     return normalizeEntry(r, offset + i + 1);
   });
   const total = (countRes && countRes.c) || 0;
-  const overview =
-    category === 2 || category === 3
-      ? await fetchOverview(env, category, playstyle, view)
-      : [];
+  const overview = category === 2 || category === 3 ? await fetchOverview(env, category, playstyle, view) : [];
 
   return jsonResp(
     {
@@ -252,7 +242,9 @@ async function handleBptBoard(env, playstyle, view, limit, offset) {
 }
 
 export async function handlePbBoard(url, env) {
-  const kind = String(url.searchParams.get("kind") || "allpeak").trim().toLowerCase();
+  const kind = String(url.searchParams.get("kind") || "allpeak")
+    .trim()
+    .toLowerCase();
   const playstyle = clampPlaystyle(url.searchParams.get("playstyle"));
   const view = normalizeView(url.searchParams.get("view"));
   const limit = clampInt(url.searchParams.get("limit"), DEFAULT_LIMIT, 1, MAX_LIMIT);

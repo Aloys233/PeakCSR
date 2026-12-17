@@ -4,12 +4,12 @@ import { ascentName, biomeInfo, formatInfo, playstyleInfo } from "../../core/gam
 const MULTIPLIERS = [1.0, 1.06, 1.12, 1.18, 1.2, 1.35, 1.5, 1.6, 1.75];
 
 const TIERS = [
-  { name: "夏尔巴", floor: 2000, range: "2000+", div: "顶级段位，不细分", hex: "#C084FC" },
-  { name: "登山家", floor: 1500, range: "1500–1999", div: "I 1500 / II 1650 / III 1800", hex: "#55FFFF" },
-  { name: "攀岩者", floor: 1200, range: "1200–1499", div: "I 1200 / II 1300 / III 1400", hex: "#55FF55" },
-  { name: "徒步者", floor: 900, range: "900–1199", div: "I 900 / II 1000 / III 1100", hex: "#FFAA00" },
-  { name: "侦察兵", floor: 600, range: "600–899", div: "I 600 / II 700 / III 800", hex: "#FFFFFF" },
-  { name: "初学者", floor: 0, range: "0–599", div: "I 0 / II 400 / III 500", hex: "#AAAAAA" }
+  { name: "夏尔巴", floor: 2000, range: "2000+", div: "顶级段位，不细分", hex: "var(--tier-sherpa)" },
+  { name: "登山家", floor: 1500, range: "1500–1999", div: "I 1500 / II 1650 / III 1800", hex: "var(--tier-alpinist)" },
+  { name: "攀岩者", floor: 1200, range: "1200–1499", div: "I 1200 / II 1300 / III 1400", hex: "var(--tier-climber)" },
+  { name: "徒步者", floor: 900, range: "900–1199", div: "I 900 / II 1000 / III 1100", hex: "var(--tier-hiker)" },
+  { name: "侦察兵", floor: 600, range: "600–899", div: "I 600 / II 700 / III 800", hex: "var(--tier-scout)" },
+  { name: "初学者", floor: 0, range: "0–599", div: "I 0 / II 400 / III 500", hex: "var(--tier-tenderfoot)" }
 ];
 
 export function rulesPage() {

@@ -1,3 +1,5 @@
+import { displayName } from "./game.js";
+
 export function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -13,7 +15,16 @@ const paths = {
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M17 14a5 5 0 0 1 4 5v1"/>',
   chart: '<path d="M4 19V5M4 19h17M7 15l4-5 3 3 5-7"/>',
   retry: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8a7 7 0 0 1 11.4-2L20 8M4 16l2.5 2a7 7 0 0 0 11.4-2"/>',
-  back: '<path d="M19 12H5M11 6l-6 6 6 6"/>'
+  back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4a3 3 0 0 0 3 3M17 6h3a3 3 0 0 1-3 3M12 14v4M8 21h8M9 18h6"/>',
+  speed: '<path d="M12 20a8 8 0 1 1 8-8"/><path d="M12 12l4-3M4 20h6"/><circle cx="12" cy="12" r="1"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  crown: '<path d="m3 8 4 4 5-7 5 7 4-4-2 11H5L3 8Z"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2V5Z"/><path d="M8 7h6M8 11h6"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 4v4h4M12 8v5l3 2"/>',
+  map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z"/><path d="M9 3v15M15 6v15"/>'
 };
 
 export function icon(name, className = "icon") {
@@ -32,5 +43,21 @@ export function emptyState(title, description, action = "") {
 }
 
 export function playerName(player) {
-  return player?.player_name || player?.nickname || "无名攀登者";
+  return displayName(player);
+}
+
+// 国旗小图标; 非法国家码或资源缺失时静默隐藏
+export function flag(country) {
+  const code = String(country || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return "";
+  return `<span class="flag" title="${code}"><img src="./assets/flags/${code.toLowerCase()}.png" alt="" loading="lazy" onerror="this.parentElement.remove()"></span>`;
+}
+
+export function tag(text, className = "") {
+  return `<span class="tag ${className}">${esc(text)}</span>`;
+}
+
+export function playstyleTag(playstyle) {
+  if (Number(playstyle) !== 1) return "";
+  return `<span class="tag tag-pure">纯体术</span>`;
 }

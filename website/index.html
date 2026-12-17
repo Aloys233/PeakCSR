@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#040817">
-  <meta name="description" content="PeakCSR：PEAK 1v1 实时排位天梯。查看冲线榜、最近对局、玩家战绩与 ELO 曲线。">
-  <title>PeakCSR 天梯｜PEAK 1v1 实时排位</title>
+  <meta name="description" content="PeakCSR（PCSR）：PEAK 同种子 1v1 实时竞速排位天梯。查看冲线榜、全服速通榜、对局战报、实时在线与玩家档案。">
+  <title>PeakCSR 天梯｜PEAK 1v1 实时同步竞速排位</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23131828'/%3E%3Ccircle cx='46' cy='18' r='8' fill='%23ff7a0f'/%3E%3Cpath d='M7 51 25 20l12 18 7-10 13 23Z' fill='%23eef0f6'/%3E%3Cpath d='m19 30 6-10 6 9-6-3Z' fill='%23ff9a45'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles/tokens.css">
   <link rel="stylesheet" href="./styles/base.css">
   <link rel="stylesheet" href="./styles/components.css">
   <link rel="stylesheet" href="./styles/pages.css">
 </head>
-<body>
+<body data-page="home">
   <a class="skip-link" href="#app">跳到主要内容</a>
   <header class="site-header">
     <div class="nav-shell">
@@ -22,14 +22,16 @@
           <path d="M2 40 19 9l12 18 7-10 12 23Z" fill="currentColor"/>
           <path d="m13 20 6-11 7 11-7-4Z" class="brand-snow"/>
         </svg>
-        <span class="brand-type">PeakCSR<small>天梯 · BASECAMP</small></span>
+        <span class="brand-type">PeakCSR<small>PCSR 1v1 · LIVE RANKED</small></span>
       </a>
       <nav class="tabs" id="tabs" aria-label="主导航">
         <a href="#/" data-route="home">总览</a>
         <a href="#/leaderboard" data-route="leaderboard">冲线榜</a>
-        <a href="#/matches" data-route="matches">对局</a>
+        <a href="#/speedrun" data-route="speedrun">速通榜</a>
+        <a href="#/matches" data-route="matches">战报</a>
         <a href="#/presence" data-route="presence">在线</a>
         <a href="#/players" data-route="players">玩家</a>
+        <a href="#/rules" data-route="rules">规则</a>
       </nav>
     </div>
   </header>
@@ -50,7 +52,7 @@
         <a href="https://github.com/DBJD-CR/PeakCSR#-联系我们" target="_blank" rel="noopener noreferrer">QQ 交流群 2158085874</a>
       </nav>
       <div class="footer-meta">
-        <div class="footer-brand"><span class="footer-peak">▲</span> PeakCSR <span>把每一次冲线，留在大本营。</span></div>
+        <div class="footer-brand"><span class="footer-peak">▲</span> PeakCSR · PCSR 1v1 <span>把每一次冲线，留在大本营。</span></div>
         <div class="footer-refresh" id="foot-refresh"></div>
       </div>
     </div>

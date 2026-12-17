@@ -1,16 +1,5 @@
 import { esc } from "../../core/dom.js";
-import { ascentName, biomeInfo, formatInfo, playstyleInfo } from "../../core/game.js";
-
-const MULTIPLIERS = [1.0, 1.06, 1.12, 1.18, 1.2, 1.35, 1.5, 1.6, 1.75];
-
-const TIERS = [
-  { name: "夏尔巴", floor: 2000, range: "2000+", div: "顶级段位，不细分", hex: "var(--tier-sherpa)" },
-  { name: "登山家", floor: 1500, range: "1500–1999", div: "I 1500 / II 1650 / III 1800", hex: "var(--tier-alpinist)" },
-  { name: "攀岩者", floor: 1200, range: "1200–1499", div: "I 1200 / II 1300 / III 1400", hex: "var(--tier-climber)" },
-  { name: "徒步者", floor: 900, range: "900–1199", div: "I 900 / II 1000 / III 1100", hex: "var(--tier-hiker)" },
-  { name: "侦察兵", floor: 600, range: "600–899", div: "I 600 / II 700 / III 800", hex: "var(--tier-scout)" },
-  { name: "初学者", floor: 0, range: "0–599", div: "I 0 / II 400 / III 500", hex: "var(--tier-tenderfoot)" }
-];
+import { ASCENT_MULTIPLIERS, ascentName, biomeInfo, formatInfo, playstyleInfo, TIERS } from "../../core/game.js";
 
 export function rulesPage() {
   const formatRows = [0, 1, 2].map((key) => {
@@ -19,12 +8,12 @@ export function rulesPage() {
     return `<tr><td><strong>${esc(info.full)}</strong></td><td>${esc(info.note)}</td><td class="mono">${mult}</td></tr>`;
   }).join("");
 
-  const multRows = [{ value: -1, name: ascentName(-1), mult: 0.75 }, ...MULTIPLIERS.map((mult, index) => ({ value: index, name: ascentName(index), mult }))]
+  const multRows = [{ value: -1, name: ascentName(-1), mult: 0.75 }, ...ASCENT_MULTIPLIERS.map((mult, index) => ({ value: index, name: ascentName(index), mult }))]
     .map((row) => `<tr><td>${esc(row.name)}</td><td class="mono">${row.mult.toFixed(2)}x</td></tr>`).join("");
 
   const tierRows = TIERS.map((tier) => `<tr>
     <td><strong style="color:${tier.hex}">${esc(tier.name)}</strong></td>
-    <td class="mono">${tier.range}</td>
+    <td class="mono">${esc(tier.range)}</td>
     <td>${esc(tier.div)}</td>
   </tr>`).join("");
 
@@ -127,7 +116,7 @@ export function rulesPage() {
       <div>
         <h3>PCSR 昵称与展示名</h3>
         <ul class="rule-list">
-          <li>展示名口径为 <strong>PCSR 昵称 > Steam 名 > 匿名攀登者</strong>，所有榜单、战报与资料卡统一使用。</li>
+          <li>展示名口径为 <strong>PCSR 昵称 &gt; Steam 名 &gt; 匿名攀登者</strong>，所有榜单、战报与资料卡统一使用。</li>
           <li>PCSR 昵称 2–16 个字符，支持字母、数字、空格与 <span class="mono">_ - . ·</span>，全服唯一，24 小时可改一次。</li>
           <li>留空即沿用 Steam 昵称；昵称与个人档案可在游戏内「玩家档案 → 偏好设置」中修改。</li>
           <li>网站、游戏内面板、战报与聊天系统消息均以同一套 PCSR 昵称口径展示。</li>

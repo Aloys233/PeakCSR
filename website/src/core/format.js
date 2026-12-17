@@ -1,3 +1,9 @@
+const fmtShortDate = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
+const fmtFullTime = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const fmtDateTime = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const fmtSnapshotTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const fmtClockHM = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+
 export function number(value, fallback = 0) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -18,26 +24,25 @@ export function timeAgo(timestamp) {
   if (hours < 24) return `${hours} 小时前`;
   const days = Math.floor(hours / 24);
   if (days < 30) return `${days} 天前`;
-  return new Date(ts).toLocaleDateString("zh-CN", { year: "numeric", month: "short", day: "numeric" });
+  return fmtShortDate.format(new Date(ts));
 }
 
 export function fullTime(timestamp) {
   const ts = number(timestamp);
   if (!ts) return "时间未记录";
-  return new Date(ts).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return fmtFullTime.format(new Date(ts));
 }
 
 export function dateTime(timestamp) {
   const ts = number(timestamp);
   if (!ts) return "时间未记录";
-  return new Date(ts).toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  });
+  return fmtDateTime.format(new Date(ts));
+}
+
+export function clockHM(timestamp) {
+  const ts = number(timestamp);
+  if (!ts) return "--:--";
+  return fmtClockHM.format(new Date(ts));
 }
 
 export function duration(milliseconds) {
@@ -62,6 +67,39 @@ export function clockMs(milliseconds) {
   const pad = (value, length = 2) => String(value).padStart(length, "0");
   const core = `${pad(minutes)}:${pad(seconds)}.${pad(millis, 3)}`;
   return hours > 0 ? `${hours}:${core}` : core;
+}
+
+// 拆分主分秒与毫秒后缀，便于对 .fff 做视觉降噪
+export function clockParts(milliseconds) {
+  const raw = number(milliseconds);
+  if (raw <= 0) return { main: "--:--", ms: "", valid: false };
+  const total = Math.round(raw);
+  const hours = Math.floor(total / 3600000);
+  const minutes = Math.floor(total / 60000) % 60;
+  const seconds = Math.floor(total / 1000) % 60;
+  const millis = total % 1000;
+  const pad = (value, length = 2) => String(value).padStart(length, "0");
+  const mmss = `${pad(minutes)}:${pad(seconds)}`;
+  return {
+    main: hours > 0 ? `${hours}:${mmss}` : mmss,
+    ms: `.${pad(millis, 3)}`,
+    valid: true
+  };
+}
+
+// 分段差值格式化: -12.4s / +5.1s / ±0.0s
+export function splitDiff(diffMs) {
+  const raw = number(diffMs);
+  if (!Number.isFinite(raw)) return "—";
+  const absSec = Math.abs(raw) / 1000;
+  if (absSec < 0.05) return "±0.0s";
+  const sign = raw < 0 ? "−" : "+";
+  if (absSec >= 60) {
+    const m = Math.floor(absSec / 60);
+    const s = (absSec % 60).toFixed(1).padStart(4, "0");
+    return `${sign}${m}:${s}`;
+  }
+  return `${sign}${absSec.toFixed(1)}s`;
 }
 
 export function delta(value) {
@@ -105,5 +143,5 @@ export function streak(value) {
 export function snapshotTime(timestamp) {
   const ts = number(timestamp);
   if (!ts) return "未刷新";
-  return new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return fmtSnapshotTime.format(new Date(ts));
 }

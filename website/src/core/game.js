@@ -37,9 +37,22 @@ export const BIOMES = [
 ];
 
 const BIOME_MAP = new Map(BIOMES.map((biome) => [biome.index, biome]));
+const BIOME_KEY_MAP = new Map();
+for (const biome of BIOMES) {
+  BIOME_KEY_MAP.set(biome.en.toUpperCase(), biome);
+  BIOME_KEY_MAP.set(biome.en.toUpperCase().replace(/^THE\s+/, ""), biome);
+  BIOME_KEY_MAP.set(biome.sig.toUpperCase(), biome);
+}
+BIOME_KEY_MAP.set("SUMMIT", BIOMES[9]);
 
 export function biomeInfo(index) {
   return BIOME_MAP.get(Number(index)) || null;
+}
+
+export function biomeByKey(key) {
+  const norm = String(key || "").trim().toUpperCase().replace(/_/g, " ");
+  if (!norm) return null;
+  return BIOME_KEY_MAP.get(norm) || BIOME_KEY_MAP.get(norm.replace(/^THE\s+/, "")) || null;
 }
 
 export function biomeLabel(index) {
@@ -74,12 +87,12 @@ export function ascentShort(ascent) {
 
 // 段位定义 (阈值与主题色与 TierCatalog.cs 对齐; 颜色走 CSS 令牌以兼顾深/浅双主题高对比度)
 export const TIERS = [
-  { key: "sherpa", name: "夏尔巴", floor: 2000, div2: 2000, div3: 2000, noDivision: true, hex: "var(--tier-sherpa)" },
-  { key: "alpinist", name: "登山家", floor: 1500, div2: 1650, div3: 1800, hex: "var(--tier-alpinist)" },
-  { key: "climber", name: "攀岩者", floor: 1200, div2: 1300, div3: 1400, hex: "var(--tier-climber)" },
-  { key: "hiker", name: "徒步者", floor: 900, div2: 1000, div3: 1100, hex: "var(--tier-hiker)" },
-  { key: "scout", name: "侦察兵", floor: 600, div2: 700, div3: 800, hex: "var(--tier-scout)" },
-  { key: "tenderfoot", name: "初学者", floor: 0, div2: 400, div3: 500, hex: "var(--tier-tenderfoot)" }
+  { key: "sherpa", name: "夏尔巴", floor: 2000, div2: 2000, div3: 2000, range: "2000+", div: "顶级段位，不细分", noDivision: true, hex: "var(--tier-sherpa)" },
+  { key: "alpinist", name: "登山家", floor: 1500, div2: 1650, div3: 1800, range: "1500–1999", div: "I 1500 / II 1650 / III 1800", hex: "var(--tier-alpinist)" },
+  { key: "climber", name: "攀岩者", floor: 1200, div2: 1300, div3: 1400, range: "1200–1499", div: "I 1200 / II 1300 / III 1400", hex: "var(--tier-climber)" },
+  { key: "hiker", name: "徒步者", floor: 900, div2: 1000, div3: 1100, range: "900–1199", div: "I 900 / II 1000 / III 1100", hex: "var(--tier-hiker)" },
+  { key: "scout", name: "侦察兵", floor: 600, div2: 700, div3: 800, range: "600–899", div: "I 600 / II 700 / III 800", hex: "var(--tier-scout)" },
+  { key: "tenderfoot", name: "初学者", floor: 0, div2: 400, div3: 500, range: "0–599", div: "I 0 / II 400 / III 500", hex: "var(--tier-tenderfoot)" }
 ];
 
 export function tierInfo(tier) {
@@ -97,10 +110,13 @@ export function tierInfo(tier) {
   };
 }
 
-export function tierColorFromElo(elo) {
+export function tierFromElo(elo) {
   const value = Number(elo) || 0;
-  const def = TIERS.find((item) => value >= item.floor) || TIERS[TIERS.length - 1];
-  return def.hex;
+  return TIERS.find((item) => value >= item.floor) || TIERS[TIERS.length - 1];
+}
+
+export function tierColorFromElo(elo) {
+  return tierFromElo(elo).hex;
 }
 
 // 难度倍率 (shared/rating-rules.json)

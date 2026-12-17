@@ -1,5 +1,5 @@
 import { integer, modeWinRate, record, streak } from "../../core/format.js";
-import { TIERS, displayName, tierInfo } from "../../core/game.js";
+import { displayName, tierInfo, TIERS } from "../../core/game.js";
 import { esc, flag } from "../../core/dom.js";
 
 export function podium(entries) {

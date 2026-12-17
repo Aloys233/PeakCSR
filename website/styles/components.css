@@ -1,3 +1,14 @@
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .elo-value, .stat-value, .rank-elo, .podium-elo, .profile-elo, .pb-main-value, .pb-value, .sr-time, .sr-grid-time,
 .match-level strong, .page-total strong, .medal, .search-result-elo, .profile-cell strong, .mode-cell strong, .presence-number {
@@ -5,7 +16,11 @@
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
-.delta, .rank-number, .pb-val, .sr-aux, .sr-rank { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.delta, .rank-number, .pb-val, .sr-aux, .sr-rank {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.is-loading { opacity: .55; pointer-events: none; transition: opacity 160ms ease-out; }
 .muted { color: var(--text-secondary); }
 .text-link {
   min-height: 44px;
@@ -15,9 +30,12 @@
   color: var(--text-secondary);
   text-decoration: none;
   font-weight: 650;
-  transition: color 180ms ease-out, gap 180ms ease-out;
+  transition: color 180ms ease-out;
 }
-.text-link:hover { color: var(--accent-hi); gap: 12px; }
+.text-link .icon { transition: transform 180ms var(--ease-out); }
+.text-link:hover { color: var(--accent-hi); }
+.text-link:hover .icon { transform: translateX(4px); }
+.back-link:hover .icon { transform: translateX(-4px); }
 .button {
   min-height: 46px;
   padding: 11px 20px;
@@ -39,6 +57,8 @@
 .button-primary:hover { background: var(--accent-hi); }
 .button-secondary { border-color: var(--border-default); background: var(--surface-inset); color: var(--ink); }
 .button-secondary:hover { border-color: rgba(91, 128, 240, .55); background: var(--inset-hi); }
+.button-compact { min-height: 36px; padding: 6px 12px; gap: 6px; font-size: 12px; font-weight: 700; }
+.button-compact .icon { width: 14px; height: 14px; }
 .button:disabled { opacity: .38; cursor: not-allowed; transform: none; }
 .icon { width: 18px; height: 18px; flex: 0 0 auto; }
 .flag { display: inline-flex; flex: 0 0 auto; vertical-align: middle; line-height: 0; }
@@ -119,6 +139,8 @@
 .pill:active { transform: translateY(1px); }
 .pill.selected { border-color: var(--band-hi); background: linear-gradient(var(--band-hi), var(--band)); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.16); }
 .pill-pure.selected { border-color: var(--accent-hi); background: linear-gradient(160deg, var(--accent-hi), var(--accent)); color: var(--accent-ink); }
+.pill-count { margin-left: 4px; opacity: .72; font-family: var(--font-mono); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pill.selected .pill-count { opacity: .88; }
 
 .tier-chip {
   display: inline-flex;
@@ -167,8 +189,10 @@
   text-align: center;
 }
 .live-strip strong { color: var(--ink); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.live-label { color: var(--live); font-family: var(--font-hand); font-size: 16px; letter-spacing: .7px; }
+.live-label { color: var(--live); font-family: var(--font-mono); font-size: 12px; font-weight: 800; letter-spacing: 1px; }
 .live-more { min-height: 0; margin-left: 6px; font-size: 12px; }
+.live-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--inset); color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; }
+.live-badge strong { color: var(--ink); }
 
 .stat-grid { display: grid; grid-template-columns: repeat(12, 1fr); padding: 4px 12px 16px; }
 .stat-card {
@@ -180,18 +204,18 @@
 .stat-card + .stat-card { border-left: 1px dashed var(--rule); }
 .stat-card.stat-primary { grid-column: span 4; }
 .stat-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.stat-label { color: var(--text-secondary); font-size: 11px; font-weight: 700; letter-spacing: .8px; }
-.stat-tag { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 9px; letter-spacing: .8px; }
+.stat-label { color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .4px; }
+.stat-tag { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 10px; letter-spacing: .8px; }
 .stat-value { display: block; margin-top: 17px; font-size: 42px; line-height: .9; letter-spacing: .5px; }
 .stat-primary .stat-value { color: var(--accent-hi); font-size: 60px; }
-.stat-note { display: block; margin-top: 10px; color: var(--text-secondary); font-size: 11px; }
+.stat-note { display: block; margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
 
 /* ===== 领奖台 (前三名) ===== */
 .podium {
   display: grid;
-  grid-template-columns: 1fr 1.18fr 1fr;
+  grid-template-columns: 1fr 1.16fr 1fr;
   align-items: end;
-  gap: 0;
+  gap: 14px;
   margin-bottom: 20px;
   padding: 0;
   border: 0;
@@ -225,7 +249,6 @@
   height: 3px;
   background: var(--medal-color, var(--tier));
 }
-.podium > li + li { margin-left: -1px; }
 .podium-1 { --medal-color: var(--gold); min-height: 272px; border-color: var(--tag-warn-border); background: linear-gradient(155deg, var(--podium-1-glow), transparent 68%), var(--paper); box-shadow: var(--shadow-soft); z-index: 1; }
 .podium-2 { --medal-color: var(--silver); min-height: 244px; }
 .podium-3 { --medal-color: var(--bronze); min-height: 224px; }
@@ -260,9 +283,9 @@
 .podium-1 .podium-name { font-size: clamp(21px, 2.8vw, 28px); }
 .podium-elo { margin-top: auto; padding-top: 14px; color: var(--medal-color); font-size: 50px; line-height: .9; letter-spacing: .5px; }
 .podium-1 .podium-elo { font-size: 62px; }
-.podium-meta { margin-top: 9px; color: var(--text-secondary); font-size: 11px; }
+.podium-meta { margin-top: 9px; color: var(--text-secondary); font-size: 12px; }
 .podium-meta-row { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 5px 12px; }
-.podium-modes { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--rule); color: var(--text-tertiary); font-family: var(--font-mono); font-size: 10px; }
+.podium-modes { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--rule); color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; }
 
 .rank-board { overflow: hidden; border: 1px solid var(--border-default); border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow-soft); }
 .rank-labels, .rank-row {
@@ -287,9 +310,9 @@
 .rank-number { color: var(--text-secondary); font-size: 16px; font-weight: 800; }
 .rank-number.rank-top { color: var(--gold); }
 .rank-player { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; color: var(--ink); font-weight: 750; overflow-wrap: anywhere; }
-.rank-player small { flex: 1 0 100%; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 9px; font-weight: 500; }
+.rank-player small { flex: 1 0 100%; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; font-weight: 500; }
 .rank-cell { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
-.rank-tier { font-size: 11px; font-weight: 700; }
+.rank-tier { font-size: 12px; font-weight: 700; }
 .rank-elo { color: var(--ink); font-size: 26px; }
 .streak-pos { color: var(--live); }
 .streak-neg { color: var(--loss); }
@@ -331,46 +354,399 @@
 .duel-result.win, .duel-result.won { color: var(--live); background: var(--pill-won-bg); }
 .duel-result.lose, .duel-result.lost { color: var(--loss); background: var(--pill-lost-bg); }
 .duel-result.void { color: var(--text-secondary); background: var(--inset); }
-.duel-when { color: var(--text-tertiary); font-size: 10px; white-space: nowrap; }
+.duel-when { color: var(--text-tertiary); font-size: 11px; white-space: nowrap; }
 .duel-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(128px, .62fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(136px, .65fr) minmax(0, 1fr);
   gap: 16px;
   align-items: center;
 }
 .duel-side { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .duel-side.lose { align-items: flex-end; text-align: right; }
-.duel-rank { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+.duel-rank { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .6px; }
 .duel-side.win .duel-rank { color: var(--live); }
 .duel-side.lose .duel-rank { color: var(--loss); }
 .duel-name { max-width: 100%; color: var(--ink); font-size: 18px; font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; text-decoration: none; }
 .duel-name:hover { color: var(--accent-hi); }
 .duel-side.lose .duel-name { color: var(--dim); }
-.duel-elo { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-family: var(--font-mono); font-size: 11px; }
+.duel-elo { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-family: var(--font-mono); font-size: 12px; }
 .duel-side.lose .duel-elo { justify-content: flex-end; }
-.duel-elo-seq { color: var(--text-tertiary); font-size: 10px; }
+.duel-elo-seq { color: var(--text-tertiary); font-size: 11px; }
 .duel-elo .delta { font-size: 14px; font-weight: 800; white-space: nowrap; }
 .duel-elo-big { font-family: var(--font-hand); font-size: 30px; line-height: 1; }
 .duel-elo-big.up { color: var(--live); }
 .duel-elo-big.down { color: var(--loss); }
 .duel-center { text-align: center; }
-.duel-clock { display: block; color: var(--ink); font-family: var(--font-hand); font-size: clamp(24px, 3vw, 32px); line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.duel-center-note { display: block; margin-top: 6px; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 9px; letter-spacing: .5px; }
+.duel-clock { display: block; color: var(--ink); font-family: var(--font-hand); font-size: clamp(24px, 3vw, 32px); font-weight: 400; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.duel-center-note { display: block; margin-top: 6px; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; letter-spacing: .3px; }
 .duel-progress { display: grid; gap: 5px; padding-top: 12px; border-top: 1px dashed var(--rule); }
-.progress-row { display: grid; grid-template-columns: 32px 1fr 42px; gap: 8px; align-items: center; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 9px; }
+.progress-row { display: grid; grid-template-columns: 34px 1fr 44px; gap: 8px; align-items: center; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; }
 .progress-row > span:last-child { text-align: right; }
 .progress-track { height: 5px; overflow: hidden; border-radius: var(--radius-pill); background: var(--inset); }
 .progress-track i { display: block; height: 100%; border-radius: inherit; background: var(--live); transform-origin: left; }
 .progress-row.loser-progress .progress-track i { background: var(--band-hi); }
-.duel-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; color: var(--text-secondary); font-size: 10px; }
+.duel-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--text-secondary); font-size: 11px; }
 .duel-foot > span { display: inline-flex; align-items: center; gap: 5px; }
 .duel-foot .icon { width: 12px; height: 12px; }
+.duel-foot-meta { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; }
 .duel-foot .match-invite { margin-left: auto; }
 .delta { font-size: 12px; font-weight: 800; white-space: nowrap; }
 .delta.up { color: var(--live); }
 .delta.down { color: var(--loss); }
-.match-invite { padding: 2px 8px; border-radius: 6px; background: var(--inset); color: var(--text-tertiary); font-family: var(--font-mono); letter-spacing: .8px; }
+.match-invite { padding: 2px 8px; border-radius: 6px; background: var(--inset); color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; letter-spacing: .8px; }
 .tag-warn { border-color: var(--tag-warn-border); color: var(--gold); background: var(--tag-warn-bg); }
+.tag-gold { border-color: var(--gold); color: var(--gold); background: color-mix(in srgb, var(--gold) 16%, transparent); font-weight: 800; }
+
+/* ===== 时间轴编年史战报 ===== */
+.chronicle-feed { display: flex; flex-direction: column; padding: 14px 20px 18px; }
+.chronicle-item { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; position: relative; padding-bottom: 14px; }
+.chronicle-item:last-child { padding-bottom: 0; }
+.chronicle-rail { position: relative; display: flex; justify-content: center; padding-top: 16px; }
+.chronicle-rail::before {
+  content: "";
+  position: absolute;
+  top: 44px;
+  bottom: -14px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 1px dashed var(--rule);
+}
+.chronicle-item:last-child .chronicle-rail::before { display: none; }
+.chronicle-node {
+  position: relative;
+  z-index: 1;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-default);
+  background: var(--inset);
+  color: var(--text-secondary);
+}
+.chronicle-node .icon { width: 13px; height: 13px; }
+.chronicle-node.is-win { border-color: color-mix(in srgb, var(--live) 52%, transparent); background: var(--pill-won-bg); color: var(--live); }
+.chronicle-node.is-loss { border-color: color-mix(in srgb, var(--loss) 50%, transparent); background: var(--pill-lost-bg); color: var(--loss); }
+.chronicle-node.is-void { border-color: var(--rule); background: var(--inset); color: var(--text-tertiary); }
+.chronicle-node.is-highlight { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 18%, transparent); color: var(--gold); box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 18%, transparent); }
+
+.chronicle-card {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--duel-card-bg);
+  overflow: hidden;
+  transition: border-color 180ms ease-out, background-color 180ms ease-out, box-shadow 180ms ease-out;
+}
+.chronicle-card:hover { border-color: rgba(91, 128, 240, .48); background: var(--paper-edge); }
+.chronicle-card.is-win { border-color: color-mix(in srgb, var(--live) 32%, var(--rule)); }
+.chronicle-card.is-loss { border-color: color-mix(in srgb, var(--loss) 30%, var(--rule)); }
+.chronicle-card.is-void { opacity: .84; }
+.chronicle-card.is-highlight { border-color: var(--gold); box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold) 55%, transparent), 0 12px 30px color-mix(in srgb, var(--gold) 14%, transparent); }
+.chronicle-card.is-open { border-color: rgba(91, 128, 240, .58); background: var(--paper-edge); }
+.chronicle-card.is-highlight.is-open { border-color: var(--gold); }
+
+.chronicle-head-click { padding: 16px 18px 12px; display: flex; flex-direction: column; gap: 12px; cursor: pointer; }
+.chronicle-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(156px, auto) minmax(0, 1fr);
+  gap: 12px 18px;
+  align-items: center;
+}
+.chronicle-side { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.chronicle-side.is-loss { align-items: flex-end; text-align: right; }
+.chronicle-role-row { display: inline-flex; align-items: center; gap: 6px; }
+.chronicle-role-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: var(--text-tertiary);
+}
+.chronicle-role-badge.is-win { color: var(--live); }
+.chronicle-role-badge.is-loss { color: var(--loss); }
+.chronicle-role-badge.is-void { color: var(--text-tertiary); }
+.chronicle-player-line { max-width: 100%; display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.chronicle-side.is-loss .chronicle-player-line { justify-content: flex-end; }
+.chronicle-tier-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; box-shadow: 0 0 0 2px rgba(255, 255, 255, .08); }
+.chronicle-side .duel-name { font-size: 18px; font-weight: 850; line-height: 1.2; }
+.chronicle-side.is-loss .duel-name { color: var(--dim); }
+.chronicle-side.is-loss .duel-name:hover { color: var(--accent-hi); }
+.chronicle-elo-line { color: var(--text-tertiary); font-size: 11px; }
+.delta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.delta-pill.up { color: var(--live); background: var(--pill-won-bg); }
+.delta-pill.down { color: var(--loss); background: var(--pill-lost-bg); }
+.delta-pill.neutral { color: var(--text-tertiary); background: var(--inset); }
+.nadir-mark { padding: 0 6px; border-radius: 4px; background: var(--tag-format-bg); color: var(--tag-format-ink); font-size: 10px; font-weight: 700; }
+
+.chronicle-center { text-align: center; padding-inline: 8px; display: flex; flex-direction: column; align-items: center; }
+.chronicle-clock-kicker { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: 1.4px; }
+.chronicle-center .duel-clock { margin-top: 2px; font-size: clamp(28px, 3.2vw, 36px); color: var(--gold); }
+.chronicle-center .duel-clock.is-empty { color: var(--text-tertiary); font-size: clamp(24px, 2.8vw, 30px); }
+.duel-clock .clock-main { font-size: 1em; }
+.duel-clock .clock-ms { font-size: .56em; opacity: .58; margin-left: 1px; }
+.chronicle-center .duel-center-note { margin-top: 3px; }
+
+/* 主卡双轨并行竞速进度槽 */
+.race-tracks {
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--inset) 70%, transparent);
+  display: grid;
+  gap: 6px;
+}
+.race-track-row { display: grid; grid-template-columns: minmax(68px, 110px) 1fr 40px; gap: 10px; align-items: center; }
+.race-track-name { color: var(--text-secondary); font-size: 11px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.race-track-row.is-win .race-track-name { color: var(--ink); }
+.race-track-rail { height: 6px; border-radius: var(--radius-pill); background: var(--inset-hi); overflow: hidden; }
+.race-track-rail i { display: block; height: 100%; border-radius: inherit; background: var(--live); }
+.race-track-row.is-loss .race-track-rail i { background: var(--accent-hi); }
+.race-track-row.is-void .race-track-rail i { background: var(--text-tertiary); }
+.race-track-pct { text-align: right; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+
+.chronicle-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.chronicle-when { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+.chronicle-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px dashed var(--rule);
+}
+.chronicle-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--inset);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color 160ms ease-out, border-color 160ms ease-out, background-color 160ms ease-out;
+}
+.chronicle-toggle:hover { border-color: var(--band-hi); color: var(--ink); background: var(--inset-hi); }
+.chronicle-toggle .icon { width: 14px; height: 14px; transition: transform 220ms var(--ease-out); }
+.chronicle-card .toggle-text-open { display: none; }
+.chronicle-card.is-open .toggle-text-closed { display: none; }
+.chronicle-card.is-open .toggle-text-open { display: inline; }
+.chronicle-card.is-open .chronicle-toggle .icon { transform: rotate(180deg); }
+
+/* ===== 手风琴战报详情（左赛段用时表 + 右比赛时钟与信息） ===== */
+.match-detail {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  border-top: 1px dashed transparent;
+  background: color-mix(in srgb, var(--inset) 55%, var(--paper));
+  transition:
+    grid-template-rows 300ms var(--ease-out),
+    opacity 220ms ease-out,
+    border-top-color 220ms ease-out;
+}
+.chronicle-card.is-open .match-detail {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  border-top-color: var(--rule);
+}
+.match-detail-clip { overflow: hidden; min-height: 0; }
+.detail-inner {
+  padding: 16px 18px 18px;
+  transform: translateY(-8px);
+  transition: transform 300ms var(--ease-out);
+}
+.chronicle-card.is-open .detail-inner { transform: translateY(0); }
+
+.detail-broadcast-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(290px, .92fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.detail-left-slot, .detail-right-slot { min-width: 0; display: flex; flex-direction: column; }
+.detail-splits-panel { flex: 1; display: flex; flex-direction: column; }
+
+.detail-loading, .detail-empty {
+  padding: 16px;
+  border: 1px dashed var(--rule);
+  border-radius: var(--radius-xs);
+  background: var(--paper-edge);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.detail-empty span { display: inline-flex; align-items: center; gap: 7px; }
+.detail-empty .icon { width: 15px; height: 15px; flex: 0 0 auto; color: var(--text-tertiary); }
+
+.detail-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.detail-subhead h4 { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 800; color: var(--ink); }
+.detail-subhead h4 .icon { width: 14px; height: 14px; color: var(--accent-hi); }
+.detail-subhead > span { font-size: 11px; }
+
+.split-mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--inset);
+  gap: 2px;
+}
+.split-mode-btn {
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+.split-mode-btn:hover { color: var(--ink); }
+.split-mode-btn.selected { background: var(--band); color: #fff; }
+
+.split-bars { display: flex; flex-direction: column; gap: 7px; margin-bottom: 12px; }
+.split-bar-row { display: grid; grid-template-columns: 38px 1fr 52px; gap: 8px; align-items: center; }
+.split-bar-label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+.split-bar-track { height: 9px; display: flex; gap: 2px; overflow: hidden; border-radius: var(--radius-pill); background: var(--inset); padding: 1px; }
+.split-bar-seg { display: block; height: 100%; border-radius: 3px; transition: opacity 150ms ease-out; }
+.split-bar-seg:hover { opacity: .82; }
+.split-bar-total { text-align: right; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+
+/* 居中群系轴对称赛段用时表 */
+.sym-table {
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper-edge);
+  overflow: hidden;
+}
+.sym-head, .sym-row {
+  display: grid;
+  grid-template-columns: minmax(74px, 1fr) minmax(84px, auto) minmax(74px, 1fr) 68px;
+  gap: 8px 10px;
+  align-items: center;
+  padding: 0 12px;
+}
+.sym-head {
+  min-height: 32px;
+  background: var(--subtable-head-bg);
+  border-bottom: 1px solid var(--rule);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 700;
+}
+.sym-head .is-left { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sym-head .is-center { text-align: center; }
+.sym-head .is-right { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sym-head .is-delta { text-align: right; }
+
+.sym-row {
+  min-height: 36px;
+  padding-block: 6px;
+  font-size: 13px;
+  transition: background-color 140ms ease-out;
+}
+.sym-row:nth-child(even) { background: color-mix(in srgb, var(--inset) 48%, transparent); }
+.sym-row:hover { background: var(--row-hover-bg); }
+.sym-time { font-weight: 800; color: var(--ink); white-space: nowrap; }
+.sym-time.is-left { text-align: right; color: var(--live); }
+.sym-time.is-right { text-align: left; color: var(--ink); }
+.sym-time.is-best { color: var(--live); }
+.sym-time.is-right.is-best { color: var(--accent-hi); }
+.sym-time sup { color: var(--text-tertiary); font-size: 9px; margin-left: 1px; }
+.split-star { color: var(--gold); font-size: 11px; margin-inline: 4px; }
+.sym-biome {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .4px;
+  white-space: nowrap;
+}
+.sym-biome i { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
+.sym-delta { text-align: right; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.sym-diff.is-ahead { color: var(--loss); }
+.sym-diff.is-behind { color: var(--live); }
+.sym-diff.is-even { color: var(--text-secondary); }
+.sym-foot-note { margin-top: 8px; color: var(--text-tertiary); font-size: 11px; }
+
+/* 右栏：超大金色 MATCH TIME 时钟卡 + 赛局结算信息卡 */
+.detail-right-col { display: flex; flex-direction: column; gap: 12px; height: 100%; }
+.detail-panel { padding: 14px 16px; border: 1px solid var(--rule); border-radius: var(--radius-xs); background: var(--paper); }
+
+.detail-clock-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  background: linear-gradient(155deg, color-mix(in srgb, var(--gold) 10%, transparent), transparent 65%), var(--paper);
+  border-color: color-mix(in srgb, var(--gold) 34%, var(--rule));
+}
+.detail-clock-card.is-void { background: var(--paper); border-color: var(--rule); }
+.detail-clock-top { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.detail-clock-kicker { color: var(--text-tertiary); font-family: var(--font-mono); font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
+.copy-match-link.is-copied { border-color: var(--live); color: var(--live); background: var(--pill-won-bg); }
+.detail-clock-big {
+  margin-top: 2px;
+  font-family: var(--font-hand);
+  font-size: clamp(40px, 4.4vw, 54px);
+  font-weight: 400;
+  line-height: .95;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.detail-clock-big .clock-ms { font-size: .56em; opacity: .62; margin-left: 1px; }
+.detail-clock-winner { display: inline-flex; align-items: baseline; gap: 7px; font-size: 14px; color: var(--live); }
+.detail-clock-winner .winner-label { font-family: var(--font-mono); font-size: 10px; font-weight: 800; letter-spacing: 1.2px; opacity: .85; }
+.detail-clock-winner strong { font-weight: 850; }
+.detail-clock-sub { color: var(--text-secondary); font-size: 11px; }
+
+.detail-info-card { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.compact-sides { display: flex; flex-direction: column; gap: 7px; }
+.compact-side-row {
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper-edge);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.compact-side-row.is-win { border-color: color-mix(in srgb, var(--live) 34%, var(--rule)); }
+.compact-side-row.is-loss { border-color: color-mix(in srgb, var(--loss) 26%, var(--rule)); }
+.compact-side-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.compact-side-role { color: var(--text-tertiary); font-size: 10px; font-weight: 800; }
+.detail-player-link { color: var(--ink); font-weight: 800; font-size: 13px; text-decoration: none; overflow-wrap: anywhere; }
+.detail-player-link:hover { color: var(--accent-hi); }
+.compact-side-right { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; }
+
+.detail-kv { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }
+.detail-kv-compact { padding-top: 10px; border-top: 1px dashed var(--rule); }
+.detail-kv > div { min-width: 0; }
+.detail-kv dt { color: var(--text-tertiary); font-size: 10px; letter-spacing: .3px; }
+.detail-kv dd { margin: 2px 0 0; color: var(--ink); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 
 /* ===== 搜索 ===== */
 .search-panel { padding: 0; overflow: hidden; }
@@ -385,14 +761,14 @@
   padding: 12px 16px 12px 48px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  outline: none;
   background: var(--inset);
   color: var(--ink);
   font-size: 16px;
-  transition: border-color 180ms ease-out, background-color 180ms ease-out;
+  transition: border-color 180ms ease-out, background-color 180ms ease-out, box-shadow 180ms ease-out;
 }
 .search-field input::placeholder { color: var(--text-tertiary); }
-.search-field input:focus { border-color: var(--band-hi); background: var(--inset-hi); }
+.search-field input:focus { border-color: var(--band-hi); background: var(--inset-hi); outline: none; box-shadow: 0 0 0 3px rgba(91, 128, 240, .25); }
+.search-field input:focus-visible { outline: 3px solid var(--accent-hi); outline-offset: 2px; box-shadow: none; }
 .search-results { margin-top: 16px; display: grid; gap: 8px; }
 .search-result {
   min-height: 72px;
@@ -411,10 +787,10 @@
 .search-result:hover { border-color: rgba(91,128,240,.5); background: var(--paper-edge); }
 .search-result-main { min-width: 0; }
 .search-result-name { display: flex; align-items: center; gap: 7px; color: var(--ink); font-weight: 800; overflow-wrap: anywhere; }
-.search-result-meta { margin-top: 4px; color: var(--text-secondary); font-size: 11px; }
+.search-result-meta { margin-top: 4px; color: var(--text-secondary); font-size: 12px; }
 .search-result-elo { flex: 0 0 auto; font-size: 31px; text-align: right; }
-.search-result-elo small { display: block; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 8px; letter-spacing: .8px; }
-.form-hint { margin-top: 10px; color: var(--text-secondary); font-size: 11px; }
+.search-result-elo small { display: block; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 10px; letter-spacing: .6px; }
+.form-hint { margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
 .field-error { margin-top: 10px; color: var(--loss); font-size: 13px; }
 
 .empty-state, .error-state { padding: 42px 24px; text-align: center; border: 2px dashed var(--rule); border-radius: var(--radius); background: var(--empty-bg); }
@@ -440,6 +816,8 @@
   .rank-labels, .rank-row { grid-template-columns: 44px minmax(140px, 1.4fr) 76px minmax(100px, .9fr) 88px 84px; gap: 8px; padding-inline: 14px; }
   .rank-labels span:nth-child(3), .rank-row .rank-tier { display: none; }
   .duel-body { grid-template-columns: minmax(0, 1fr) 110px minmax(0, 1fr); gap: 10px; }
+  .chronicle-hero { grid-template-columns: minmax(0, 1fr) 128px minmax(0, 1fr); gap: 10px 12px; }
+  .detail-broadcast-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 900px) {
@@ -464,14 +842,13 @@
   .stat-tag { display: none; }
   .podium { grid-template-columns: 1fr; align-items: stretch; gap: 10px; margin-bottom: 14px; }
   .podium > li:nth-child(n) { order: 0; }
-  .podium > li + li { margin-left: 0; }
   .podium-card, .podium-1, .podium-2, .podium-3 { min-height: 0; padding: 16px 18px; display: grid; grid-template-columns: auto 1fr auto; gap: 4px 13px; align-items: center; }
   .podium-rank { grid-row: span 2; }
   .podium-rank-label { display: none; }
   .podium-1 .podium-name, .podium-name { margin: 0; padding: 0; font-size: 18px; }
   .podium-tier { position: static; grid-column: 2; grid-row: 2; }
   .podium-elo, .podium-1 .podium-elo { grid-column: 3; grid-row: 1 / span 2; margin: 0; padding: 0; font-size: 36px; }
-  .podium-meta, .podium-meta-row { grid-column: 2; margin: 0; font-size: 10px; }
+  .podium-meta, .podium-meta-row { grid-column: 2; margin: 0; font-size: 11px; }
   .podium-modes { display: none; }
   .rank-labels { display: none; }
   .rank-row {
@@ -485,14 +862,30 @@
   .rank-player { grid-column: 2; grid-row: 1; }
   .rank-player small { display: none; }
   .rank-elo { grid-column: 3; grid-row: 1; font-size: 26px; }
-  .rank-record { grid-column: 2; grid-row: 2; text-align: left; font-size: 10px; }
-  .rank-streak { grid-column: 2; grid-row: 2; justify-self: end; font-size: 10px; }
-  .rank-peak { grid-column: 3; grid-row: 2; color: var(--text-tertiary); font-size: 10px; white-space: nowrap; }
+  .rank-record { grid-column: 2; grid-row: 2; text-align: left; font-size: 11px; }
+  .rank-streak { grid-column: 2; grid-row: 2; justify-self: end; font-size: 11px; }
+  .rank-peak { grid-column: 3; grid-row: 2; color: var(--text-tertiary); font-size: 11px; white-space: nowrap; }
   .duel-card { padding: 14px 14px 12px; }
-  .duel-body { grid-template-columns: minmax(0, 1fr) 88px minmax(0, 1fr); gap: 8px; }
+  .duel-body { grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1fr); gap: 8px; }
   .duel-name { font-size: 15px; }
   .duel-clock { font-size: 22px; }
   .duel-foot .match-invite { margin-left: 0; }
+  .chronicle-feed { padding: 12px 10px 14px; }
+  .chronicle-item { grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding-bottom: 12px; }
+  .chronicle-rail { padding-top: 14px; }
+  .chronicle-node { width: 20px; height: 20px; }
+  .chronicle-node .icon { width: 11px; height: 11px; }
+  .chronicle-head-click { padding: 12px 12px 10px; gap: 10px; }
+  .chronicle-hero { grid-template-columns: 1fr; gap: 10px; }
+  .chronicle-center { order: -1; align-items: flex-start; text-align: left; padding: 0 0 8px; border-bottom: 1px dashed var(--rule); }
+  .chronicle-side.is-loss { align-items: flex-start; text-align: left; }
+  .chronicle-side.is-loss .chronicle-player-line { justify-content: flex-start; }
+  .chronicle-side .duel-name { font-size: 16px; }
+  .race-track-row { grid-template-columns: 64px 1fr 36px; gap: 7px; }
+  .detail-inner { padding: 12px; }
+  .split-bar-row { grid-template-columns: 34px 1fr 48px; gap: 6px; }
+  .sym-head, .sym-row { grid-template-columns: minmax(58px, 1fr) minmax(68px, auto) minmax(58px, 1fr) 56px; gap: 6px; padding: 0 8px; font-size: 12px; }
+  .detail-kv { grid-template-columns: 1fr; }
   .search-panel .search-body { padding: 19px 18px 20px; }
   .search-form { flex-direction: column; }
   .search-form .button { width: 100%; }

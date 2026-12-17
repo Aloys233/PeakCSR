@@ -30,18 +30,18 @@ export function speedrunHero() {
 }
 
 export function speedrunToolbar(kind, playstyle, view) {
-  const kindButtons = SR_KINDS.map((item) => `<button type="button" class="pill${item.key === kind ? " selected" : ""}" data-sr-kind="${item.key}">${esc(item.name)}</button>`).join("");
+  const kindButtons = SR_KINDS.map((item) => `<button type="button" class="pill${item.key === kind ? " selected" : ""}" aria-pressed="${item.key === kind}" data-sr-kind="${item.key}">${esc(item.name)}</button>`).join("");
   return `<section class="sr-toolbar notice-sheet enter" aria-label="速通榜筛选">
     <div class="sr-toolbar-row">
       <div class="pill-group" role="group" aria-label="榜单类别">${kindButtons}</div>
       <div class="sr-toolbar-right">
         <div class="pill-group" role="group" aria-label="玩法">
-          <button type="button" class="pill${playstyle === 0 ? " selected" : ""}" data-sr-playstyle="0">标准</button>
-          <button type="button" class="pill pill-pure${playstyle === 1 ? " selected" : ""}" data-sr-playstyle="1">纯体术</button>
+          <button type="button" class="pill${playstyle === 0 ? " selected" : ""}" aria-pressed="${playstyle === 0}" data-sr-playstyle="0">标准</button>
+          <button type="button" class="pill pill-pure${playstyle === 1 ? " selected" : ""}" aria-pressed="${playstyle === 1}" data-sr-playstyle="1">纯体术</button>
         </div>
         <div class="pill-group" role="group" aria-label="视图">
-          <button type="button" class="pill${view !== "avg" ? " selected" : ""}" data-sr-view="best">最佳</button>
-          <button type="button" class="pill${view === "avg" ? " selected" : ""}" data-sr-view="avg">平均</button>
+          <button type="button" class="pill${view !== "avg" ? " selected" : ""}" aria-pressed="${view !== "avg"}" data-sr-view="best">最佳</button>
+          <button type="button" class="pill${view === "avg" ? " selected" : ""}" aria-pressed="${view === "avg"}" data-sr-view="avg">平均</button>
         </div>
       </div>
     </div>
@@ -55,7 +55,8 @@ export function speedrunGrid(overview, selectedBiome, playstyle, view, refreshed
     const has = entry && Number(entry.value_ms) > 0;
     const name = has ? displayName(entry) : "暂无纪录";
     const time = has ? clockMs(entry.value_ms) : "--:--.---";
-    return `<button type="button" class="sr-grid-cell${biome.index === selectedBiome ? " selected" : ""}${has ? "" : " is-empty"}" data-sr-biome="${biome.index}" style="--biome:${biome.hex}">
+    const isSelected = biome.index === selectedBiome;
+    return `<button type="button" class="sr-grid-cell${isSelected ? " selected" : ""}${has ? "" : " is-empty"}" aria-pressed="${isSelected}" data-sr-biome="${biome.index}" style="--biome:${biome.hex}">
       <span class="sr-grid-biome">${esc(biome.name)}</span>
       <strong class="sr-grid-time">${esc(time)}</strong>
       <span class="sr-grid-player">${has ? flag(entry.country) : ""} ${esc(name)}</span>
@@ -71,9 +72,10 @@ export function speedrunGrid(overview, selectedBiome, playstyle, view, refreshed
   </section>`;
 }
 
-export function speedrunBoard(entries, kind, playstyle, view, offset, total, refreshedAt) {
+export function speedrunBoard(entries, kind, playstyle, view, offset, total, refreshedAt, biomeIndex = null) {
   const info = srKind(kind);
   const isAvg = view === "avg";
+  const biomeTitle = info.hasGrid && biomeIndex !== null ? ` · ${biomeInfo(biomeIndex)?.name || ""}` : "";
   const rows = (Array.isArray(entries) ? entries : []).map((entry, index) => {
     const rank = integer(entry.rank) || offset + index + 1;
     const name = displayName(entry);
@@ -88,12 +90,14 @@ export function speedrunBoard(entries, kind, playstyle, view, offset, total, ref
     </a></li>`;
   }).join("");
   return `<section class="sr-board notice-sheet enter enter-delay" aria-labelledby="sr-board-title">
-    <div class="sheet-head"><div class="section-heading section-compact"><div>
-      <div class="eyebrow">${esc(playstyleInfo(playstyle).name)} · ${isAvg ? "AVG" : "BEST"}</div>
-      <h2 id="sr-board-title">${esc(info.name)} ${isAvg ? "平均榜" : "最佳榜"}</h2>
-      <p>${esc(info.note)}</p>
+    <div class="sheet-head"><div class="section-heading section-compact">
+      <div>
+        <div class="eyebrow">${esc(playstyleInfo(playstyle).name)} · ${isAvg ? "AVG" : "BEST"}</div>
+        <h2 id="sr-board-title">${esc(info.name)}${esc(biomeTitle)} ${isAvg ? "平均榜" : "最佳榜"}</h2>
+        <p>${esc(info.note)}</p>
+      </div>
+      <div class="sr-meta"><span>共 ${integer(total)} 位玩家</span><span>${refreshedAt ? `刷新于 ${esc(snapshotTime(refreshedAt))}` : ""}</span></div>
     </div></div>
-    <div class="sr-meta"><span>共 ${integer(total)} 位玩家</span><span>${refreshedAt ? `刷新于 ${esc(snapshotTime(refreshedAt))}` : ""}</span></div></div>
     <div class="perforation" aria-hidden="true"></div>
     <div class="sr-labels" aria-hidden="true"><span>排名</span><span>选手</span><span>${isAvg ? "平均用时" : "最佳用时"}</span><span>${isAvg ? "完赛次数" : "达成时间"}</span></div>
     ${rows ? `<ol class="sr-list">${rows}</ol>` : emptyState("榜单还没有成绩", "完成一局对应赛制的计分对局后，PB 会自动同步到这里。", '<a class="button button-secondary" href="#/leaderboard">先看看冲线榜</a>')}

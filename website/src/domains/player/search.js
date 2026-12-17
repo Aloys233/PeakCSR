@@ -2,13 +2,17 @@ import { integer, modeWinRate, record } from "../../core/format.js";
 import { esc, flag, icon } from "../../core/dom.js";
 import { displayName, tierInfo } from "../../core/game.js";
 
-export function searchPanel() {
+export function searchPanel(initialQuery = "") {
   return `<section class="search-panel notice-sheet" aria-labelledby="player-search-title">
     <div class="sheet-head"><div class="eyebrow">FIND YOUR RIVAL</div><h2 id="player-search-title">寻找山路上的身影</h2></div>
     <div class="perforation" aria-hidden="true"></div>
     <div class="search-body">
       <form class="search-form" id="player-search" novalidate>
-        <div class="search-field">${icon("search")}<input id="player-query" name="q" type="search" minlength="2" maxlength="32" placeholder="输入 PCSR 昵称或 Steam 名，至少 2 个字符" autocomplete="off" aria-describedby="search-hint" required></div>
+        <div class="search-field">
+          <label class="sr-only" for="player-query">搜索 PCSR 昵称或 Steam 名</label>
+          ${icon("search")}
+          <input id="player-query" name="q" type="search" minlength="2" maxlength="32" value="${esc(initialQuery)}" placeholder="输入 PCSR 昵称或 Steam 名，至少 2 个字符…" autocomplete="off" spellcheck="false" aria-describedby="search-hint" required>
+        </div>
         <button class="button button-primary" type="submit">搜索玩家 ${icon("arrow")}</button>
       </form>
       <p class="form-hint" id="search-hint">支持 PCSR 昵称与 Steam 名模糊搜索，按 Enter 直接查找。</p>

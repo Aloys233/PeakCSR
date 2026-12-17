@@ -148,6 +148,8 @@ namespace PeakCSR
             PcsrSfx.Initialize(EnableSfx, SfxVolume);
             // 进图后服务端倒计时 3/2/1/GO 的音效与聊天室播报
             go.AddComponent<CountdownSfxDriver>();
+            // 开赛倒计时期间预测本局宝石分布并播报, 同时写入会话供上报
+            go.AddComponent<SeedTypeDriver>();
             // 开赛倒计时第一刻播一条游戏本体冷知识 (词库可在 config 里手改)
             // 词库只在这里做一次内存加载: 它会往 config 目录释放可编辑副本
             VanillaTipCatalog.EnsureLoaded();
@@ -243,6 +245,8 @@ namespace PeakCSR
             ItemDatabaseSnapshotDriver.Tick();
             // 房间归属巡检: 对局中若子房里出现第三人, 立刻作废
             PhotonRoomOwnershipGate.Tick();
+            // 观战态巡检: 参赛视角下残留的观战态强制清理
+            SpectatorStateGuard.Tick();
 
 #if PCSR_DEV
             // Ctrl + 主键 组合触发, 避免与游戏内普通按键冲突

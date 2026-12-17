@@ -1,31 +1,25 @@
 namespace PeakCSR
 {
-    // 房间魔数契约 (线上新老客户端互认 PCSR 房间的唯一依据)
+    // 房间魔数契约 (线上同版本客户端互认 PCSR 房间的唯一依据)
     //
     // offset 分配:
-    //   0..29  = 计分房, offset = 赛制下标 * 10 + (天阶 - MinAscent)
-    //   30..59 = 非计分房, offset = 30 + 赛制下标 * 10 + (天阶 - MinAscent)
+    //   每种玩法占 60:
+    //     0..29  = 计分房, 30..59 = 非计分房
+    //     内部再按 赛制下标 * 10 + (天阶 - MinAscent) 排布
+    //   offset = 玩法下标 * 60 + (rated ? 0 : 30) + 赛制下标 * 10 + (天阶 - MinAscent)
     //
+    // 使用 BaseAutoEndMagicMs (150000), 与 RANKED 的自动收房档位
+    // { 0, 30000, 60000, 120000, 180000, 300000, 600000 } 均保持安全间隔
     //
-    // 使用 NewBaseAutoEndMagicMs (90000), 与任何 RANKED 档位不重叠
-    //
-    // 严格 vs 宽松两套判定:
-    //   IsCurrentCsrMagicMs = 严格: 只认新基址 + 结构自洽
-    //                         -> 匹配池过滤 / 进房校验 / 开赛闸门 用它
-    //   IsCsrMagicMs        = 宽松: 新或旧基址都算
-    //                         -> 界面打码 / 日志 / 广播播报 用它
+    // 协议 v3 起旧客户端已由版本闸门拦下, 旧的 30000 / 90000 基址只读兼容已移除
     public static class RoomMagicCodec
     {
-        // 当前写入基址: 远离 RANKED 的所有自动收房档位
-        // 档位为 { 0, 30000, 60000, 120000, 180000, 300000, 600000 }
-        // 90000..90059 与 60000 / 120000 各留 30000 间隔, 服务端自动收房约 1.5 分钟
-        public const int BaseAutoEndMagicMs = 90000;
-
-        // 旧基址: 只读兼容, 绝不再写入
-        public const int LegacyBaseAutoEndMagicMs = 30000;
+        public const int BaseAutoEndMagicMs = 150000;
 
         public const int RatedOffsetSpan = 30;
-        public const int MagicSpan = 60;
+        public const int PlaystyleOffsetSpan = 60;
+        // 最多容纳 3 种玩法 (下标 0..2), 当前使用 0..1
+        public const int MagicSpan = PlaystyleOffsetSpan * (Playstyles.ReservedMaxIndex + 1);
         public const int MinAscent = -1;
         public const int MaxAscent = 8;
 
@@ -48,37 +42,32 @@ namespace PeakCSR
             return c + MinAscent;
         }
 
-        // rated 为 true 时落在 0..29, false 时落在 30..59
-        public static int GetMagicAutoEndMs(PcsrRuleFormat format, int ascent, bool rated = true)
+        // 写入魔数: 玩法维度优先编码, 缺省为标准玩法
+        public static int GetMagicAutoEndMs(PcsrRuleFormat format, int ascent, bool rated = true,
+            PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             int fmtIdx = (int)format;
             if (fmtIdx < 0) fmtIdx = 0;
             if (fmtIdx > 2) fmtIdx = 2;
-            int offset = fmtIdx * 10 + EncodeAscent(ascent);
+            int playIdx = (int)playstyle;
+            if (playIdx < 0) playIdx = 0;
+            if (playIdx > Playstyles.ReservedMaxIndex) playIdx = Playstyles.ReservedMaxIndex;
+            int offset = playIdx * PlaystyleOffsetSpan + fmtIdx * 10 + EncodeAscent(ascent);
             if (!rated) offset += RatedOffsetSpan;
             return BaseAutoEndMagicMs + offset;
         }
 
-        // 严格判定: 这是否是本版本写入的 PCSR 魔数 (新区间 + 结构自洽)
+        // 严格判定: 这是否是本版本写入的 PCSR 魔数 (区间内 + 结构自洽)
         public static bool IsCurrentCsrMagicMs(int autoEndMs)
         {
             if (!IsWithinNewRange(autoEndMs)) return false;
-            return TryParseCore(autoEndMs - BaseAutoEndMagicMs, out _, out _, out _);
+            return TryParseCore(autoEndMs - BaseAutoEndMagicMs, out _, out _, out _, out _);
         }
 
-        // 宽松判定: 新旧基址都认 (界面显示/打码/日志用)
+        // 兼容旧名: 当前只有一套基址, 与严格判定同义
         public static bool IsCsrMagicMs(int autoEndMs)
         {
-            if (IsCurrentCsrMagicMs(autoEndMs)) return true;
-            // 旧基址: 只认结构自洽的, 避免把 30001..30059 这类相邻的原生配置误判
-            if (!IsWithinLegacyRange(autoEndMs)) return false;
-            return TryParseCore(autoEndMs - LegacyBaseAutoEndMagicMs, out _, out _, out _);
-        }
-
-        // 是否落在旧基址区间 (用于识别"这是老客户端建的房", 可据此提示升级)
-        public static bool IsLegacyCsrMagicMs(int autoEndMs)
-        {
-            return IsWithinLegacyRange(autoEndMs);
+            return IsCurrentCsrMagicMs(autoEndMs);
         }
 
         private static bool IsWithinNewRange(int autoEndMs)
@@ -86,61 +75,71 @@ namespace PeakCSR
             return autoEndMs >= BaseAutoEndMagicMs && autoEndMs < BaseAutoEndMagicMs + MagicSpan;
         }
 
-        private static bool IsWithinLegacyRange(int autoEndMs)
+        // 从魔数还原赛制、难度、计分属性与玩法
+        public static void ParseMagicAutoEndMs(int autoEndMs, out PcsrRuleFormat format, out int ascent,
+            out bool rated, out PcsrPlaystyle playstyle)
         {
-            return autoEndMs >= LegacyBaseAutoEndMagicMs
-                && autoEndMs < LegacyBaseAutoEndMagicMs + MagicSpan;
-        }
-
-        // 从魔数还原赛制、难度与计分属性 (内部统一走 offset 分解)
-        public static void ParseMagicAutoEndMs(int autoEndMs, out PcsrRuleFormat format, out int ascent, out bool rated)
-        {
-            int baseMs = IsWithinNewRange(autoEndMs) ? BaseAutoEndMagicMs : LegacyBaseAutoEndMagicMs;
-            int offset = autoEndMs - baseMs;
+            int offset = autoEndMs - BaseAutoEndMagicMs;
             PcsrRuleFormat f;
             int a;
             bool r;
-            if (!TryParseCore(offset, out f, out a, out r))
+            PcsrPlaystyle p;
+            if (!TryParseCore(offset, out f, out a, out r, out p))
             {
-                // 结构不自洽: 保守地当成最低档计分房, 而不是抛异常打断上层
+                // 结构不自洽: 保守地当成最低档计分标准房, 而不是抛异常打断上层
                 ClampOffset(ref offset);
-                f = (PcsrRuleFormat)System.Math.Min(2, offset / 10);
-                a = DecodeAscent(offset % 10);
-                r = true;
+                int playIdx = offset / PlaystyleOffsetSpan;
+                int within = offset % PlaystyleOffsetSpan;
+                bool rr = within < RatedOffsetSpan;
+                int eff = rr ? within : within - RatedOffsetSpan;
+                f = (PcsrRuleFormat)System.Math.Min(2, eff / 10);
+                a = DecodeAscent(eff % 10);
+                r = rr;
+                p = Playstyles.FromInt(playIdx);
                 format = f;
                 ascent = a;
                 rated = r;
+                playstyle = p;
                 return;
             }
             format = f;
             ascent = a;
             rated = r;
+            playstyle = p;
         }
 
-        // 兼容旧签名: 只要赛制与难度, 不关心计分属性
+        // 兼容旧签名: 只要赛制与难度
         public static void ParseMagicAutoEndMs(int autoEndMs, out PcsrRuleFormat format, out int ascent)
         {
             bool rated;
-            ParseMagicAutoEndMs(autoEndMs, out format, out ascent, out rated);
+            PcsrPlaystyle playstyle;
+            ParseMagicAutoEndMs(autoEndMs, out format, out ascent, out rated, out playstyle);
         }
 
-        // offset -> (赛制, 天阶, 是否计分)
-        // 返回 false 表示这个 offset 反解出的赛制/天阶组合不合法, 属于撞车数据
-        //
-        // 合法组合 (与 AscentBounds 唯一事实源保持一致, 此处内联避免静态初始化耦合):
-        //   全山标准    : 天阶 -1..0  -> 编码后 0..1
-        //   高难天阶    : 天阶 1..8   -> 编码后 2..9
-        //   单群系冲刺  : 天阶 -1..8  -> 编码后 0..9
-        private static bool TryParseCore(int offset, out PcsrRuleFormat format, out int ascent, out bool rated)
+        // 兼容旧签名: 只要赛制/难度/计分
+        public static void ParseMagicAutoEndMs(int autoEndMs, out PcsrRuleFormat format, out int ascent, out bool rated)
+        {
+            PcsrPlaystyle playstyle;
+            ParseMagicAutoEndMs(autoEndMs, out format, out ascent, out rated, out playstyle);
+        }
+
+        // offset -> (赛制, 天阶, 是否计分, 玩法)
+        private static bool TryParseCore(int offset, out PcsrRuleFormat format, out int ascent, out bool rated,
+            out PcsrPlaystyle playstyle)
         {
             format = PcsrRuleFormat.StandardAllPeak;
             ascent = 0;
             rated = true;
+            playstyle = PcsrPlaystyle.Standard;
 
             if (offset < 0 || offset >= MagicSpan) return false;
 
-            rated = offset < RatedOffsetSpan;
-            int eff = rated ? offset : offset - RatedOffsetSpan;
+            int playIdx = offset / PlaystyleOffsetSpan;
+            if (!Playstyles.IsEncodableIndex(playIdx)) return false;
+
+            int within = offset % PlaystyleOffsetSpan;
+            rated = within < RatedOffsetSpan;
+            int eff = rated ? within : within - RatedOffsetSpan;
             if (eff < 0 || eff >= RatedOffsetSpan) return false;
 
             int fmtIdx = eff / 10;
@@ -166,6 +165,7 @@ namespace PeakCSR
             if (!inRange) return false;
 
             format = fmt;
+            playstyle = (PcsrPlaystyle)playIdx;
             return true;
         }
 

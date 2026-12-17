@@ -16,6 +16,10 @@
   ],
   "ascentMultipliers": [1.0, 1.06, 1.12, 1.18, 1.2, 1.35, 1.5, 1.6, 1.75],
   "tenderfootMultiplier": 0.75,
+  "playstyleMultipliers": {
+    "standard": 1.0,
+    "pureBody": 1.25
+  },
   "biomeSprintFactor": 0.22,
   "biomeSprintSummitRouteFactor": 1.8,
   "commentBiomeSprintSummitRouteFactor": "单群系路线 >= 4 (火山/雾沼) 的额外倍率",
@@ -38,8 +42,12 @@
     "winCap": 12
   },
   "progressCompensation": {
+    "commentHighEloCompletionRelief": "ELO >= highEloFloor.threshold 时取消败方完成度减免（爬得越多扣得越少），保留胜方领先奖励与败方进度差修正",
     "sprintScale": 0.35,
     "tenderfootScale": 0.75,
+    "commentNadir": "强制天底的赛制(ascent >= nadirRequiredAscent 且非单群系)下: 未进入过天底的进度按 nadirEntryProgress 压缩到主山轴, 进入过天底保持 0.83~1.0 连续轴; 保证主山 95% 与天底 95% 不再同值",
+    "nadirRequiredAscent": 8,
+    "nadirEntryProgress": 0.83,
     "leadBonus": { "fullPeak": 6.0, "biomeSprint": 2.0 },
     "leadCapDiff": 0.25,
     "commentLeadBonus": "胜方领先奖励的满额值(全山/单群系), 常规期与定级期同额, 且不随赛制折减与天阶倍率缩放",

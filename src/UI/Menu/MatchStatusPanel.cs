@@ -26,6 +26,9 @@ namespace PeakCSR
         private Button _btnReroll;
         private Button _btnRerollAccept;
         private Button _btnRerollDecline;
+        private Button _btnDraw;
+        private Button _btnDrawAccept;
+        private Button _btnDrawDecline;
         private Button _btnForfeit;
 
         public MatchStatusPanel(PcsrMenuWindow host, RectTransform body, float x, float y, float w, float h)
@@ -45,13 +48,15 @@ namespace PeakCSR
             _btnAction = PeakWindowStyle.CreatePill(Box, "BtnAction", CsrLoc.T("hud.btn.queue"), BoxPad, 240f, 300f, 42f, 18f);
             _btnAction.onClick.AddListener(new UnityAction(OnActionClicked));
 
-            // 换图行三段贴排, 投降放最右且给足宽度
-            const float rowY = 296f;
-            const float rowH = 40f;
-            const float rerollW = 232f;
-            const float rerollGap = 12f;
-            const float declineW = 150f;
-            const float forfeitW = 176f;
+            // 换图行三段贴排, 投降放最右且给足宽度; 平局单独占下面一行
+            const float rowY = 288f;
+            const float rowH = 32f;
+            const float row2Y = 324f;
+            const float row2H = 30f;
+            const float rerollW = 220f;
+            const float rerollGap = 8f;
+            const float declineW = 130f;
+            const float forfeitW = 186f;
 
             _btnReroll = PeakWindowStyle.CreatePill(Box, "BtnReroll", CsrLoc.T("hud.btn.reroll"), BoxPad, rowY, rerollW, rowH, 17f);
             _btnReroll.onClick.AddListener(new UnityAction(OnRerollClicked));
@@ -63,6 +68,13 @@ namespace PeakCSR
             _btnForfeit = PeakWindowStyle.CreatePill(Box, "BtnForfeit", CsrLoc.T("hud.btn.forfeit"),
                 BoxPad + rerollW + rerollGap + declineW + rerollGap, rowY, forfeitW, rowH, 16f);
             _btnForfeit.onClick.AddListener(new UnityAction(OnForfeitClicked));
+            _btnDraw = PeakWindowStyle.CreatePill(Box, "BtnDraw", CsrLoc.T("hud.btn.draw"), BoxPad, row2Y, rerollW, row2H, 15f);
+            _btnDraw.onClick.AddListener(new UnityAction(OnDrawClicked));
+            _btnDrawAccept = PeakWindowStyle.CreatePill(Box, "BtnDrawAccept", CsrLoc.T("hud.btn.draw_accept"), BoxPad, row2Y, rerollW, row2H, 15f);
+            _btnDrawAccept.onClick.AddListener(new UnityAction(OnDrawAcceptClicked));
+            _btnDrawDecline = PeakWindowStyle.CreatePill(Box, "BtnDrawDecline", CsrLoc.T("hud.btn.draw_decline"),
+                BoxPad + rerollW + rerollGap, row2Y, declineW, row2H, 15f);
+            _btnDrawDecline.onClick.AddListener(new UnityAction(OnDrawDeclineClicked));
             // 投降文案较长, 强制单行
             TMP_Text forfeitLabel = _btnForfeit.GetComponentInChildren<TMP_Text>(true);
             if (forfeitLabel != null)
@@ -70,11 +82,14 @@ namespace PeakCSR
                 forfeitLabel.textWrappingMode = TextWrappingModes.NoWrap;
                 forfeitLabel.overflowMode = TextOverflowModes.Ellipsis;
             }
-            // 换图/投降按钮文字由 RefreshActionButtons 按状态动态改写, 这里只绑初始 key,
+            // 投票/投降按钮文字由 RefreshActionButtons 按状态动态改写, 这里只绑初始 key,
             // 语言切换时先恢复默认文案, 随后 0.2s 内动态刷新会按当前状态重写
             LocalizedTextBinder.BindPill(_btnReroll, "hud.btn.reroll");
             LocalizedTextBinder.BindPill(_btnRerollAccept, "hud.btn.reroll_accept");
             LocalizedTextBinder.BindPill(_btnRerollDecline, "hud.btn.reroll_decline");
+            LocalizedTextBinder.BindPill(_btnDraw, "hud.btn.draw");
+            LocalizedTextBinder.BindPill(_btnDrawAccept, "hud.btn.draw_accept");
+            LocalizedTextBinder.BindPill(_btnDrawDecline, "hud.btn.draw_decline");
             LocalizedTextBinder.BindPill(_btnForfeit, "hud.btn.forfeit");
         }
 
@@ -122,6 +137,30 @@ namespace PeakCSR
             if (Mc == null) return;
             if (!ClickGuard.Allow("match.reroll.answer", 1f)) return;
             Mc.RespondRerollVote(false);
+            _host.RefreshAll();
+        }
+
+        private void OnDrawClicked()
+        {
+            if (Mc == null) return;
+            if (!ClickGuard.Allow("match.draw", 1f)) return;
+            Mc.InitiateDrawVote();
+            _host.RefreshAll();
+        }
+
+        private void OnDrawAcceptClicked()
+        {
+            if (Mc == null) return;
+            if (!ClickGuard.Allow("match.draw.answer", 1f)) return;
+            Mc.RespondDrawVote(true);
+            _host.RefreshAll();
+        }
+
+        private void OnDrawDeclineClicked()
+        {
+            if (Mc == null) return;
+            if (!ClickGuard.Allow("match.draw.answer", 1f)) return;
+            Mc.RespondDrawVote(false);
             _host.RefreshAll();
         }
 
@@ -285,6 +324,9 @@ namespace PeakCSR
                 UiKit.SetActive(_btnReroll, false);
                 UiKit.SetActive(_btnRerollAccept, false);
                 UiKit.SetActive(_btnRerollDecline, false);
+                UiKit.SetActive(_btnDraw, false);
+                UiKit.SetActive(_btnDrawAccept, false);
+                UiKit.SetActive(_btnDrawDecline, false);
                 UiKit.SetActive(_btnForfeit, false);
                 return;
             }
@@ -330,16 +372,26 @@ namespace PeakCSR
 
             bool myVoting = mc != null && mc.CurrentSession != null && mc.CurrentSession.MyRerollVoteActive;
             bool oppVoting = mc != null && mc.CurrentSession != null && mc.CurrentSession.OppRerollVoteActive;
+            bool myDrawVoting = mc != null && mc.CurrentSession != null && mc.CurrentSession.MyDrawVoteActive;
+            bool oppDrawVoting = mc != null && mc.CurrentSession != null && mc.CurrentSession.OppDrawVoteActive;
             int rerollRemain = mc != null ? Mathf.CeilToInt(mc.RerollVoteRemainingSeconds) : 0;
+            int drawRemain = mc != null ? Mathf.CeilToInt(mc.DrawVoteRemainingSeconds) : 0;
             // 发起门槛: 双方进图 + 开赛满 15 秒; 应答不受限 (对方能发起就说明它已解锁)
             bool rerollUnlocked = mc != null && mc.CanInitiateReroll;
-            int rerollUnlockRemain = mc != null ? mc.RerollUnlockRemainingSeconds : 0;
+            bool drawUnlocked = mc != null && mc.CanInitiateDraw;
+            int unlockRemain = mc != null ? mc.RerollUnlockRemainingSeconds : 0;
 
-            // 收到对手换图请求时, 拆成 同意 / 拒绝 双按钮
+            // 收到对手请求时, 拆成 同意 / 拒绝 双按钮; 两种票型互斥, 同一时间只露一种
             bool voting = showRerollZone && oppVoting;
-            UiKit.SetActive(_btnReroll, showRerollZone && !voting);
+            bool drawVoting = showRerollZone && oppDrawVoting;
+            bool rerollBusy = showRerollZone && (myVoting || oppVoting);
+            bool drawBusy = showRerollZone && (myDrawVoting || oppDrawVoting);
+            UiKit.SetActive(_btnReroll, showRerollZone && !voting && !drawBusy);
             UiKit.SetActive(_btnRerollAccept, voting);
             UiKit.SetActive(_btnRerollDecline, voting);
+            UiKit.SetActive(_btnDraw, showRerollZone && !drawVoting && !rerollBusy);
+            UiKit.SetActive(_btnDrawAccept, drawVoting);
+            UiKit.SetActive(_btnDrawDecline, drawVoting);
             UiKit.SetActive(_btnForfeit, inMatch);
 
             if (voting)
@@ -357,8 +409,8 @@ namespace PeakCSR
                 else if (!rerollUnlocked)
                 {
                     // 未解锁时明确告诉玩家还差多久, 而不是给个点不动的按钮
-                    PeakWindowStyle.SetPillText(_btnReroll, rerollUnlockRemain > 0
-                        ? CsrLoc.T("hud.btn.reroll_unlock", rerollUnlockRemain)
+                    PeakWindowStyle.SetPillText(_btnReroll, unlockRemain > 0
+                        ? CsrLoc.T("hud.btn.reroll_unlock", unlockRemain)
                         : CsrLoc.T("hud.btn.reroll_locked"));
                     _btnReroll.interactable = false;
                 }
@@ -366,6 +418,32 @@ namespace PeakCSR
                 {
                     PeakWindowStyle.SetPillText(_btnReroll, CsrLoc.T("hud.btn.reroll"));
                     _btnReroll.interactable = true;
+                }
+            }
+
+            if (drawVoting)
+            {
+                if (_btnDrawAccept != null) PeakWindowStyle.SetPillText(_btnDrawAccept, CsrLoc.T("hud.btn.draw_accept"));
+                if (_btnDrawDecline != null) PeakWindowStyle.SetPillText(_btnDrawDecline, CsrLoc.T("hud.btn.draw_decline"));
+            }
+            else if (_btnDraw != null)
+            {
+                if (myDrawVoting)
+                {
+                    PeakWindowStyle.SetPillText(_btnDraw, CsrLoc.T("hud.btn.draw_waiting", drawRemain));
+                    _btnDraw.interactable = false;
+                }
+                else if (!drawUnlocked)
+                {
+                    PeakWindowStyle.SetPillText(_btnDraw, unlockRemain > 0
+                        ? CsrLoc.T("hud.btn.draw_unlock", unlockRemain)
+                        : CsrLoc.T("hud.btn.draw_locked"));
+                    _btnDraw.interactable = false;
+                }
+                else
+                {
+                    PeakWindowStyle.SetPillText(_btnDraw, CsrLoc.T("hud.btn.draw"));
+                    _btnDraw.interactable = true;
                 }
             }
         }

@@ -17,8 +17,8 @@ namespace PeakCSR
     public sealed class PracticeHud : MonoBehaviour
     {
         private const float CardWidth = 340f;
-        // 卡高按"标题 + 赛制 + 状态 + 时长标签 + 时长 + 脚注"六行留足
-        private const float CardHeight = 112f;
+        // 卡高按"标题 + 赛制 + 状态 + 时长行 + 宝石行 + 脚注"留足, 时长标签与数字同行不重叠
+        private const float CardHeight = 162f;
         private const float RefreshInterval = 0.1f;
         private const float LayoutInterval = 0.4f;
 
@@ -48,6 +48,7 @@ namespace PeakCSR
         private TMP_Text _statusLabel;
         private TMP_Text _clockCaption;
         private TMP_Text _clockLabel;
+        private TMP_Text _gemLabel;
         private TMP_Text _captionLabel;
         private float _nextRefresh;
         private float _nextLayout;
@@ -129,6 +130,7 @@ namespace PeakCSR
             _statusLabel = null;
             _clockCaption = null;
             _clockLabel = null;
+            _gemLabel = null;
             _captionLabel = null;
         }
 
@@ -193,6 +195,14 @@ namespace PeakCSR
             {
                 _clockLabel.text = CsrFormat.FormatElapsed(pc.QueueElapsedSeconds);
                 _clockLabel.color = alarm ? Gold : TextPrimary;
+            }
+
+            if (_gemLabel != null)
+            {
+                _gemLabel.text = SeedTypeDriver.HasPracticeSummary
+                    ? CsrLoc.T("practice.hud.gems", SeedTypeDriver.PracticeSummary)
+                    : CsrLoc.T("practice.hud.gems_waiting");
+                _gemLabel.color = SeedTypeDriver.HasPracticeSummary ? Gold : TextMuted;
             }
 
             if (_captionLabel != null)
@@ -265,36 +275,41 @@ namespace PeakCSR
 
             // 状态呼吸点
             _dot = PeakWindowStyle.CreateSurface(card, "Dot", Accent, 5);
-            NativeUiFactory.Place((RectTransform)_dot.transform, 23f, 18f, 8f, 8f);
+            NativeUiFactory.Place((RectTransform)_dot.transform, 23f, 16f, 8f, 8f);
 
             _titleLabel = UiKit.CreateText(card, "LblTitle", CsrLoc.T("practice.hud.title"),
-                14f, TextPrimary, 38f, 9f, 150f, 20f);
+                14f, TextPrimary, 38f, 9f, 150f, 22f);
             _titleLabel.fontStyle = FontStyles.Bold;
 
             // 赛制行
             _rulesetLabel = UiKit.CreateText(card, "LblRuleset", CsrLoc.T("practice.hud.ruleset", ""),
-                12f, TextMuted, 38f, 30f, CardWidth - 60f, 20f);
+                12f, TextMuted, 38f, 32f, CardWidth - 60f, 18f);
             ApplyAlwaysDraw(_rulesetLabel);
 
             // 匹配状态行: 这里承载"后台寻找对手中 / 正在确认对手房间 / 已找到对手"
             _statusLabel = UiKit.CreateText(card, "LblStatus", CsrLoc.T("practice.hud.phase.running"),
-                12f, TextMuted, 38f, 50f, CardWidth - 60f, 20f);
+                12f, TextMuted, 38f, 54f, CardWidth - 60f, 18f);
             ApplyAlwaysDraw(_statusLabel);
-
-            // 时长标签: 与右侧数字同属一块计时区, 右对齐并共用同一右缘
-            _clockCaption = UiKit.CreateTextRight(card, "LblClockCaption", CsrLoc.T("practice.hud.clock_caption"),
-                11f, TextMuted, CardWidth - 118f, 74f, 104f, 18f);
-            ApplyAlwaysDraw(_clockCaption);
-
-            // 右下角小标签: 搜索态显示"离线单人·不计分", 命中后改成"已找到对手"
-            _captionLabel = UiKit.CreateTextRight(card, "LblCaption", CsrLoc.T("practice.hud.note"),
-                11f, TextMuted, 38f, 93f, CardWidth - 60f, 18f);
-            ApplyAlwaysDraw(_captionLabel);
 
             // 右侧: 已匹配计时
             _clockLabel = UiKit.CreateTextRight(card, "LblClock", CsrFormat.FormatElapsed(0),
-                22f, TextPrimary, CardWidth - 118f, 58f, 104f, 32f);
+                22f, TextPrimary, CardWidth - 118f, 76f, 104f, 34f);
             ApplyAlwaysDraw(_clockLabel);
+
+            // 时长标签: 与计时数字同一行, 放在数字左侧居中, 不再叠在数字上
+            _clockCaption = UiKit.CreateText(card, "LblClockCaption", CsrLoc.T("practice.hud.clock_caption"),
+                11f, TextMuted, 38f, 86f, 150f, 18f);
+            ApplyAlwaysDraw(_clockCaption);
+
+            // 本局宝石分布: 等雕像生成完成后回填
+            _gemLabel = UiKit.CreateText(card, "LblGems", CsrLoc.T("practice.hud.gems_waiting"),
+                11f, TextMuted, 38f, 112f, CardWidth - 60f, 18f);
+            ApplyAlwaysDraw(_gemLabel);
+
+            // 底部小标签: 搜索态显示"离线单人·不计分", 命中后改成"已找到对手"
+            _captionLabel = UiKit.CreateTextRight(card, "LblCaption", CsrLoc.T("practice.hud.note"),
+                11f, TextMuted, 38f, 134f, CardWidth - 60f, 18f);
+            ApplyAlwaysDraw(_captionLabel);
 
             _built = true;
             ApplyFollowPosition();

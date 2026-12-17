@@ -142,6 +142,7 @@ namespace PeakCSR
                 LevelIndex = h.LevelIndex,
                 BiomeLabel = h.BiomeLabel,
                 Seed = h.Seed,
+                SeedType = h.SeedType,
                 Ascent = h.Ascent,
                 Format = (PcsrRuleFormat)h.Format,
                 Route = h.Route,
@@ -424,15 +425,18 @@ namespace PeakCSR
                 _splitRows[i].gameObject.SetActive(true);
 
                 CsrSplitRow row = d.Splits[i];
-                string mySeg = row.MyReached ? FormatMs(row.MySegMs, row.MyEstimated) : CsrLoc.T("post.splits.missing");
-                string oppSeg = row.OppReached ? FormatMs(row.OppSegMs, row.OppEstimated) : CsrLoc.T("post.splits.missing");
-                string myCum = row.MyReached ? FormatMs(row.MyMs, false) : "-";
-                string oppCum = row.OppReached ? FormatMs(row.OppMs, false) : "-";
+                bool zh = CsrLoc.Current == CsrLanguage.ZhCn;
+                string segLabel = PcsrBiomes.ColoredByKey(row.Key, row.Label, zh);
+                // 与正式战报同口径: 未到达时显示止步比例, 而不是一律"未记录"
+                string mySeg = PostMatchReportView.FormatSegmentCell(row.MySegMs, row.MyEstimated, row.MyReached, row.MyFraction);
+                string oppSeg = PostMatchReportView.FormatSegmentCell(row.OppSegMs, row.OppEstimated, row.OppReached, row.OppFraction);
+                string myCum = PostMatchReportView.FormatCumCell(row.MyMs, row.MyEstimated, row.MyReached);
+                string oppCum = PostMatchReportView.FormatCumCell(row.OppMs, row.OppEstimated, row.OppReached);
 
                 BuildDelta(row.MySegMs, row.OppSegMs, out string delta, out string deltaHex);
                 BuildDelta(row.MyMs, row.OppMs, out string cumDelta, out string cumDeltaHex);
 
-                _splitRows[i].text = ColSeg + row.Label
+                _splitRows[i].text = ColSeg + segLabel
                     + ColMySeg + mySeg
                     + ColOppSeg + oppSeg
                     + ColSegDelta + PcsrColors.WrapNum(deltaHex, delta)

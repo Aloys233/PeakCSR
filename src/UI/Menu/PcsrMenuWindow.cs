@@ -73,7 +73,6 @@ namespace PeakCSR
 
         private void OnMatchStateChanged()
         {
-            if (!_open) return;
             MatchCoordinator mc = MatchCoordinator.Instance;
             PracticeCoordinator pc = PracticeCoordinator.Instance;
             // 练习一旦开始进图 (Preparing 的加载阶段) 就收起面板
@@ -83,11 +82,13 @@ namespace PeakCSR
             bool inGame = practicing || (mc != null && mc.IsInGamePhase);
 
             // 阶段恢复为非对局: 复位标记, 让下一局仍能享受一次自动收起
+            // 必须在 _open 判断之前复位: 面板关着时事件先到, 否则标记会卡在 true
             if (!inGame)
             {
                 _autoClosedForThisMatch = false;
                 return;
             }
+            if (!_open) return;
             if (_autoClosedForThisMatch) return;
             _autoClosedForThisMatch = true;
             Close();

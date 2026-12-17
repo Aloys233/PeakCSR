@@ -15,8 +15,12 @@ namespace PeakCSR
         private const float EloAnimSeconds = 1.35f;
 
         public static PostMatchReportView Instance { get; private set; }
-        // 上一次对局结束后生成的专属赛后战报快照
-        public static CsrPostMatchData LastPostMatch { get; set; }
+        // 上一次对局结束后生成的专属赛后战报快照 (数据层持有, 这里保留兼容外观)
+        public static CsrPostMatchData LastPostMatch
+        {
+            get { return PostMatchSnapshotStore.Last; }
+            set { PostMatchSnapshotStore.Last = value; }
+        }
 
         private RectTransform _postRoot;
         private PeakWindowStyle.WindowParts _postWindow;
@@ -55,11 +59,15 @@ namespace PeakCSR
         {
             Instance = this;
             EventBus.OnAuthoritativeEloApplied += OnAuthoritativeElo;
+            EventBus.OnPostMatchRepaint += RepaintFromData;
+            EventBus.OnPostMatchSplitsRepaint += RepaintSplits;
         }
 
         private void OnDestroy()
         {
             EventBus.OnAuthoritativeEloApplied -= OnAuthoritativeElo;
+            EventBus.OnPostMatchRepaint -= RepaintFromData;
+            EventBus.OnPostMatchSplitsRepaint -= RepaintSplits;
             if (ReferenceEquals(Instance, this)) Instance = null;
         }
 
@@ -113,6 +121,15 @@ namespace PeakCSR
             if (inst == null) return;
             if (!inst._postOpen || inst._postData == null) return;
             inst.ApplyAuthoritativeCorrection();
+        }
+
+        // 分段数据在战报弹出后被补齐 (对手 PEAK / SPLIT 包晚到): 只重绘分段表
+        public static void RepaintSplits()
+        {
+            PostMatchReportView inst = Instance;
+            if (inst == null) return;
+            if (!inst._postOpen || inst._postData == null) return;
+            inst.FillSplitRows(inst._postData);
         }
 
         // 只改数值与进度条, 不动分段表 (分段与 ELO 无关)
@@ -556,6 +573,8 @@ namespace PeakCSR
                 }
 
                 CsrSplitRow row = data.Splits[i];
+                bool zh = CsrLoc.Current == CsrLanguage.ZhCn;
+                string segLabel = PcsrBiomes.ColoredByKey(row.Key, row.Label, zh);
                 // 四种状态按优先级区分: 有用时 > 到达但无记录 > 未到达但有爬升 > 一步没动
                 string mySeg = FormatSegmentCell(row.MySegMs, row.MyEstimated, row.MyReached, row.MyFraction);
                 string myCum = FormatCumCell(row.MyMs, row.MyEstimated, row.MyReached);
@@ -573,7 +592,7 @@ namespace PeakCSR
 
                 _postSplitRows[i].gameObject.SetActive(true);
                 _postSplitRows[i].text =
-                    ColSeg + (i + 1) + " " + row.Label
+                    ColSeg + (i + 1) + " " + segLabel
                     + ColMySeg + mySeg
                     + ColOppSeg + oppSeg
                     + ColSegDelta + PcsrColors.WrapNum(segDeltaHex, segDeltaText)
@@ -609,14 +628,14 @@ namespace PeakCSR
         }
 
         // 累计用时: 到达过就一定有值, 没到达显示 "-"
-        private static string FormatCumCell(long ms, bool estimated, bool reached)
+        internal static string FormatCumCell(long ms, bool estimated, bool reached)
         {
             if (ms > 0) return (estimated ? "~" : "") + CsrFormat.FormatClockMs(ms);
             return reached ? CsrLoc.T("post.splits.missing") : "-";
         }
 
         // 单个玩家在某段的单段用时状态文案
-        private static string FormatSegmentCell(long ms, bool estimated, bool reached, float fraction)
+        internal static string FormatSegmentCell(long ms, bool estimated, bool reached, float fraction)
         {
             if (ms > 0)
             {

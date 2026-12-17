@@ -130,6 +130,21 @@ namespace PeakCSR
             ApplyLayout();
         }
 
+        // 动态改变可视高度 (网格显示/隐藏时表格区域需要伸缩)
+        public void SetViewHeight(float height)
+        {
+            _viewHeight = Mathf.Max(1f, height);
+            RectTransform rt = transform as RectTransform;
+            if (rt != null)
+            {
+                Vector2 size = rt.sizeDelta;
+                rt.sizeDelta = new Vector2(size.x, _viewHeight);
+            }
+            ClampScroll();
+            ApplyLayout();
+            NotifyScrollChanged();
+        }
+
         public RectTransform GetRow(int index)
         {
             if (index < 0 || index >= _rows.Count) return null;
@@ -138,8 +153,8 @@ namespace PeakCSR
 
         private void Update()
         {
-            // 数据超过可视行数时才允许滚动
-            if (_dataCount <= _rowCount) return;
+            // 内容超过视口高度时才允许滚动 (视口高度可变, 不能再用固定行池数判断)
+            if (MaxScroll <= 0f) return;
             float wheel = Input.mouseScrollDelta.y;
             if (Mathf.Abs(wheel) < 0.01f) return;
             if (!PointerOverList()) return;

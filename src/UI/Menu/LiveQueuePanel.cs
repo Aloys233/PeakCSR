@@ -65,11 +65,13 @@ namespace PeakCSR
         {
             public PcsrRuleFormat Format;
             public int Ascent;
+            public PcsrPlaystyle Playstyle;
 
-            public DetailKey(PcsrRuleFormat format, int ascent)
+            public DetailKey(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle)
             {
                 Format = format;
                 Ascent = ascent;
+                Playstyle = playstyle;
             }
         }
 
@@ -247,7 +249,7 @@ namespace PeakCSR
                     // 云端明确回了 0 人: 说清楚是"真没人", 不是"没数据"
                     _lblQueueTotal.text = (q.HasData && q.FromCloud && q.OnlinePlayers == 0)
                         ? CsrLoc.T("win.queue.empty")
-                        : CsrLoc.T("win.queue.total", q.OnlinePlayers, q.WaitingPlayers, q.ActivePlayers);
+                        : CsrLoc.T("win.queue.total", q.OnlinePlayers, q.WaitingPlayers, q.ActivePlayers, q.SpectatingPlayers);
                 }
             });
 
@@ -305,7 +307,8 @@ namespace PeakCSR
             int hash = 17;
             for (int i = 0; i < _detailItems.Count; i++)
             {
-                hash = hash * 31 + ((int)_detailItems[i].Format + 2) * 97 + _detailItems[i].Ascent;
+                hash = hash * 31 + ((int)_detailItems[i].Format + 2) * 97 + _detailItems[i].Ascent
+                    + (int)_detailItems[i].Playstyle * 13;
             }
             if (hash != _detailHash)
             {
@@ -319,11 +322,11 @@ namespace PeakCSR
         private void CollectFormat(CsrQueueStats q, PcsrRuleFormat format)
         {
             if (q == null) return;
-            List<int> occupied = q.OccupiedAscents(format);
+            List<AscentsCell> occupied = q.OccupiedCells(format);
             if (occupied == null) return;
             for (int i = 0; i < occupied.Count; i++)
             {
-                _detailItems.Add(new DetailKey(format, occupied[i]));
+                _detailItems.Add(new DetailKey(format, occupied[i].Ascent, occupied[i].Playstyle));
             }
         }
 
@@ -348,6 +351,10 @@ namespace PeakCSR
 
                 DetailKey key = _detailItems[dataIndex];
                 string head = FormatTitle(key.Format) + " · " + MatchNaming.GetAscentDisplayName(key.Ascent);
+                if (key.Playstyle == PcsrPlaystyle.PureBody)
+                {
+                    head = CsrLoc.T("playstyle.short.purebody") + " · " + head;
+                }
                 CsrQueueStats q = _stats;
                 if (q == null)
                 {
@@ -355,9 +362,9 @@ namespace PeakCSR
                     continue;
                 }
                 lbl.text = CsrLoc.T("win.queue.detail.row", head,
-                    q.CellPlayers(key.Format, key.Ascent),
-                    q.CellWaiting(key.Format, key.Ascent),
-                    q.CellActive(key.Format, key.Ascent));
+                    q.CellPlayers(key.Format, key.Ascent, key.Playstyle),
+                    q.CellWaiting(key.Format, key.Ascent, key.Playstyle),
+                    q.CellActive(key.Format, key.Ascent, key.Playstyle));
             }
         }
 

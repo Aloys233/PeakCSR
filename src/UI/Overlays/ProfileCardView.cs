@@ -55,8 +55,12 @@ namespace PeakCSR
         private TextMeshProUGUI _lblAscent8Caption;
         private Button _btnModeBest;
         private Button _btnModeAvg;
+        private Button _btnPlaystyleStd;
+        private Button _btnPlaystylePure;
         // false = 最佳时间, true = 平均时间 (表头与数据行同时切换)
         private bool _showAverages;
+        // 玩法视图: 标准 / 纯体术各自独立台账
+        private PcsrPlaystyle _playstyle = PcsrPlaystyle.Standard;
         private TextMeshProUGUI _lblPbTableHeader;
         private TextMeshProUGUI _lblPbSource;
         // 固定行渲染: 行数与 TrackableBiomes 一样多即可
@@ -123,11 +127,11 @@ namespace PeakCSR
         {
             if (_profileBiomeDropdown != null)
             {
-                _profileBiomeDropdown.SetOptions(PcsrBiomes.Labels(CsrLoc.Current == CsrLanguage.ZhCn));
+                _profileBiomeDropdown.SetOptions(PcsrBiomes.ColoredLabels(CsrLoc.Current == CsrLanguage.ZhCn));
             }
             if (_profileDislikedDropdown != null)
             {
-                _profileDislikedDropdown.SetOptions(PcsrBiomes.Labels(CsrLoc.Current == CsrLanguage.ZhCn));
+                _profileDislikedDropdown.SetOptions(PcsrBiomes.ColoredLabels(CsrLoc.Current == CsrLanguage.ZhCn));
             }
             // 国籍选项名含中英文, 切语言必须一起重建, 否则会停在上一种语言
             if (_profileCountryDropdown != null)
@@ -180,6 +184,7 @@ namespace PeakCSR
             NativeUiFactory.EnsureTopMost();
 
             _showAverages = false;
+            _playstyle = PcsrPlaystyle.Standard;
             // 同一玩家重复打开时保留已有结果, 只有首次或上次失败的才重新进入加载态
             PbSourceState prev;
             if (!_pbSourceStates.TryGetValue(entry.SteamId, out prev) || prev == PbSourceState.Failed)
@@ -266,40 +271,6 @@ namespace PeakCSR
             if (_profileFav != null) _profileFav.text = BuildFavoriteLine(p, isSelf);
         }
 
-        // isSelf 时"最常玩难度/模式"取本地推导结果
-        private static string BuildFavoriteLine(CloudProfile p, bool isSelf)
-        {
-            bool zh = CsrLoc.Current == CsrLanguage.ZhCn;
-            string favMap = p.FavoriteMap >= 0 && p.FavoriteMap < PcsrBiomes.Count
-                ? PcsrBiomes.Label(p.FavoriteMap, zh)
-                : CsrLoc.T("profile.no_data");
-            string dislikeMap = p.DislikedMap >= 0 && p.DislikedMap < PcsrBiomes.Count
-                ? PcsrBiomes.Label(p.DislikedMap, zh)
-                : CsrLoc.T("profile.no_data");
-
-            int favAscent = p.FavoriteAscent;
-            int favFormat = p.FavoriteFormat;
-            if (isSelf)
-            {
-                MatchCoordinator mc = MatchCoordinator.Instance;
-                if (mc != null)
-                {
-                    // Profile.FavoriteAscent/Format 已是 Effective (按场次统计推导)
-                    if (mc.Profile.FavoriteAscent > -900) favAscent = mc.Profile.FavoriteAscent;
-                    if (mc.Profile.FavoriteFormat >= 0) favFormat = mc.Profile.FavoriteFormat;
-                }
-            }
-            string favAsc = favAscent > -900 ? MatchNaming.GetAscentDisplayName(favAscent) : CsrLoc.T("profile.no_data");
-            string favFmt = favFormat >= 0
-                ? MatchNaming.GetFormatDisplayName((PcsrRuleFormat)favFormat, 0)
-                : CsrLoc.T("profile.no_data");
-
-            return CsrLoc.T("profile.favorite",
-                PcsrColors.WrapBold(PcsrColors.AccentBlue, favMap),
-                PcsrColors.WrapBold(PcsrColors.Danger, dislikeMap),
-                PcsrColors.WrapBold(PcsrColors.StreakNeutral, favAsc),
-                PcsrColors.WrapBold(PcsrColors.StreakNeutral, favFmt));
-        }
 
         // ===== 最佳时间页 =====
 
@@ -321,8 +292,8 @@ namespace PeakCSR
             RefreshModesHeader();
 
             // 主数值两个视图共用同一个位置, 只换数字来源与副行内容
-            long allPeak = pb.AllPeakMs;
-            long allPeakAvg = pb.AvgAllPeakMs;
+            long allPeak = pb.AllPeakMsOf(_playstyle);
+            long allPeakAvg = pb.AvgAllPeakMsOf(_playstyle);
             if (_lblAllPeakPb != null)
             {
                 // 全山是档案主展示字段, 用金色强调; 数字走 WrapNum 避免笔画粘连
@@ -333,19 +304,19 @@ namespace PeakCSR
             }
             if (_lblAllPeakAt != null)
             {
-                _lblAllPeakAt.text = FormatAchievedAt(allPeak, pb.AllPeakAtMs);
+                _lblAllPeakAt.text = FormatAchievedAt(allPeak, pb.AllPeakAtMsOf(_playstyle));
                 UiKit.SetActive(_lblAllPeakAt, !_showAverages);
             }
             if (_lblAllPeakAvg != null)
             {
                 // 右侧副行只在平均视图出现 (样本数)。
                 // 最佳视图必须整条隐藏, 否则会与左侧达成时间显示成同一行重复内容
-                _lblAllPeakAvg.text = FormatSamples(pb.AllPeakSamples, true);
+                _lblAllPeakAvg.text = FormatSamples(pb.AllPeakSamplesOf(_playstyle), true);
                 UiKit.SetActive(_lblAllPeakAvg, _showAverages);
             }
 
             // 最佳可能时间 (BPT) 不跟随视图切换
-            long bpt = pb.BestPossibleMs;
+            long bpt = pb.BestPossibleMsOf(_playstyle);
             if (_lblBpt != null)
             {
                 _lblBpt.text = bpt > 0
@@ -357,31 +328,31 @@ namespace PeakCSR
                 // 算不出来时要说清缺哪一层, 否则玩家分不清"没跑过"与"只差熔炉"
                 if (bpt > 0)
                 {
-                    string desc = pb.DescribeBptRoute(zh);
+                    string desc = pb.DescribeBptRouteOf(_playstyle, zh);
                     _lblBptRoute.text = string.IsNullOrEmpty(desc) ? "" : CsrLoc.T("profile.bpt.route", desc);
                 }
                 else
                 {
-                    string missing = pb.DescribeMissingBptLayer(zh);
+                    string missing = pb.DescribeMissingBptLayerOf(_playstyle, zh);
                     _lblBptRoute.text = string.IsNullOrEmpty(missing)
                         ? "" : CsrLoc.T("profile.bpt.missing", missing);
                 }
             }
 
             // 天阶卡: 数值与附加行各只有一个位置, 按视图切换内容
-            long ascent7 = pb.AscentMs(7);
-            long ascent8 = pb.AscentMs(8);
-            long ascent7Avg = pb.AvgAscentMs(7);
-            long ascent8Avg = pb.AvgAscentMs(8);
+            long ascent7 = pb.AscentMsOf(7, _playstyle);
+            long ascent8 = pb.AscentMsOf(8, _playstyle);
+            long ascent7Avg = pb.AvgAscentMsOf(7, _playstyle);
+            long ascent8Avg = pb.AvgAscentMsOf(8, _playstyle);
             if (_lblAscent7 != null) _lblAscent7.text = FormatPb(_showAverages ? ascent7Avg : ascent7);
             if (_lblAscent8 != null) _lblAscent8.text = FormatPb(_showAverages ? ascent8Avg : ascent8);
             // 平均视图小字说明"完成次数", 最佳视图说明"达成于..."
             if (_lblAscent7At != null) _lblAscent7At.text = _showAverages
-                ? FormatRuns(pb.AscentSamples(7))
-                : FormatAchievedAt(ascent7, pb.AscentAtMs(7));
+                ? FormatRuns(pb.AscentSamplesOf(7, _playstyle))
+                : FormatAchievedAt(ascent7, pb.AscentAtMsOf(7, _playstyle));
             if (_lblAscent8At != null) _lblAscent8At.text = _showAverages
-                ? FormatRuns(pb.AscentSamples(8))
-                : FormatAchievedAt(ascent8, pb.AscentAtMs(8));
+                ? FormatRuns(pb.AscentSamplesOf(8, _playstyle))
+                : FormatAchievedAt(ascent8, pb.AscentAtMsOf(8, _playstyle));
 
             // 赛段表数据行
             FillPbRows();
@@ -404,9 +375,13 @@ namespace PeakCSR
         private void RefreshCaptionTexts()
         {
             // 平均视图下每张卡标题带具体对象
+            bool pureBody = _playstyle == PcsrPlaystyle.PureBody;
             if (_lblAllPeakCaption != null)
             {
-                _lblAllPeakCaption.text = CsrLoc.T(_showAverages ? "profile.avg.allpeak" : "profile.pb.allpeak");
+                string baseKey = _showAverages ? "profile.avg.allpeak" : "profile.pb.allpeak";
+                string text = CsrLoc.T(baseKey);
+                if (pureBody) text = CsrLoc.T("profile.pb.purebody_prefix", text);
+                _lblAllPeakCaption.text = text;
             }
             // BPT 卡片标题不随视图变, 与数值语义保持一致
             if (_lblBptCaption != null)
@@ -439,58 +414,34 @@ namespace PeakCSR
             SetPillText(_btnModeAvg, CsrLoc.T("profile.pb.mode.avg"));
             ApplyModeButtonStyle(_btnModeBest, !_showAverages);
             ApplyModeButtonStyle(_btnModeAvg, _showAverages);
+            SetPillText(_btnPlaystyleStd, CsrLoc.T("profile.pb.mode.standard"));
+            SetPillText(_btnPlaystylePure, CsrLoc.T("profile.pb.mode.purebody"));
+            ApplyModeButtonStyle(_btnPlaystyleStd, _playstyle == PcsrPlaystyle.Standard);
+            ApplyModeButtonStyle(_btnPlaystylePure, _playstyle == PcsrPlaystyle.PureBody);
         }
 
-        private static void SetPillText(Button pill, string text)
-        {
-            if (pill == null) return;
-            TextMeshProUGUI label = pill.GetComponentInChildren<TextMeshProUGUI>(true);
-            if (label != null) label.text = text;
-        }
-
-        // 4 个次级列名同一批传入: 最佳视图是两次"达成时间", 平均视图是两次"完赛次数"
-        private string BuildTableHeader(string sprintCol, string segmentCol, string sprintAtCol, string segmentAtCol)
-        {
-            return CsrLoc.T("profile.pb.table_header")
-                + PbColumn(PbColSprint, sprintCol)
-                + PbColumn(PbColSprintAt, sprintAtCol)
-                + PbColumn(PbColSegment, segmentCol)
-                + PbColumn(PbColSegmentAt, segmentAtCol);
-        }
-
-        // hex 串转 Color (PcsrColors 只提供 rich text 用的 hex 常量)
-        private static Color HexColor(string hex)
-        {
-            Color c;
-            return ColorUtility.TryParseHtmlString("#" + hex, out c) ? c : Color.white;
-        }
-
-        // 切换按钮: 选中 = 蓝底白字, 未选中 = 灰底白字
-        private static void ApplyModeButtonStyle(Button pill, bool selected)
-        {
-            if (pill == null) return;
-            // CreatePill 的底图不一定就在按钮本体上, targetGraphic 才是真正被染色的那张
-            Image img = pill.targetGraphic as Image;
-            if (img == null) img = pill.GetComponent<Image>();
-            if (img != null)
-            {
-                // 默认的 ColorTint 会在鼠标状态切换时覆盖手动设色, 关掉才能稳定显示选中态
-                pill.transition = Selectable.Transition.None;
-                // 未选中用 PillIdle 灰 (与设置页开关按钮同色), 浅底上仍然清晰
-                img.color = selected ? HexColor(PcsrColors.AccentBlue) : PeakWindowStyle.PillIdle;
-            }
-            TextMeshProUGUI label = pill.GetComponentInChildren<TextMeshProUGUI>(true);
-            if (label != null)
-            {
-                label.color = selected ? Color.white : new Color(0.97f, 0.98f, 1f, 1f);
-                label.fontStyle = selected ? FontStyles.Bold : FontStyles.Normal;
-            }
-        }
 
         // 切视图不能"状态相同就提前返回"
         //
         // 顺序很重要: 表头 / 卡片标题 / 按钮态这些"无论数据如何都必须变"的部分
         // 先无条件刷掉, 再尝试刷数值。这样即使取数或渲染抛异常, 玩家也能看到视图确实切了。
+        // 切换玩法视图: 与最佳/平均正交, 只换数据来源和玩法按钮高亮
+        private void SetPlaystyle(PcsrPlaystyle playstyle)
+        {
+            _playstyle = Playstyles.Clamp(playstyle);
+            if (_lblModesHeader == null && _btnPlaystyleStd == null && _btnPlaystylePure == null) return;
+            RefreshCaptionTexts();
+            RefreshModesHeader();
+            try
+            {
+                RefreshBests();
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] PB 玩法视图刷新失败 (" + _playstyle + "): " + ex.Message);
+            }
+        }
+
         private void SetShowAverages(bool show)
         {
             _showAverages = show;
@@ -535,95 +486,33 @@ namespace PeakCSR
                 int dataIndex = i;
 
                 int biome = biomes[dataIndex];
-                string biomeName = PcsrBiomes.Label(biome, zh);
+                string biomeName = PcsrBiomes.ColoredLabel(biome, zh);
 
-                long sprintMs = pb.SprintMs(biome);
-                long segmentMs = pb.SegmentMs(biome);
-                int sprintSamples = pb.SprintSamples(biome);
-                int segmentSamples = pb.SegmentSamples(biome);
+                long sprintMs = pb.SprintMsOf(biome, _playstyle);
+                long segmentMs = pb.SegmentMsOf(biome, _playstyle);
+                int sprintSamples = pb.SprintSamplesOf(biome, _playstyle);
+                int segmentSamples = pb.SegmentSamplesOf(biome, _playstyle);
 
                 // 列布局两视图共用: 群系 | 冲刺值 | 次列 | 赛段值 | 次列
                 // 第二/五列在最佳视图显示达成时间, 在平均视图显示样本数
-                label.text = PcsrColors.Wrap(PcsrColors.AccentBlue, biomeName);
+                label.text = biomeName;
                 if (_showAverages)
                 {
-                    label.text += PbColumn(PbColSprint, FormatAverage(pb.AvgSprintMs(biome), sprintSamples))
+                    label.text += PbColumn(PbColSprint, FormatAverage(pb.AvgSprintMsOf(biome, _playstyle), sprintSamples))
                         + PbColumn(PbColSprintAt, FormatSamples(sprintSamples))
-                        + PbColumn(PbColSegment, FormatAverage(pb.AvgSegmentMs(biome), segmentSamples))
+                        + PbColumn(PbColSegment, FormatAverage(pb.AvgSegmentMsOf(biome, _playstyle), segmentSamples))
                         + PbColumn(PbColSegmentAt, FormatSamples(segmentSamples));
                 }
                 else
                 {
                     label.text += PbColumn(PbColSprint, FormatPb(sprintMs))
-                        + PbColumn(PbColSprintAt, FormatAtCell(sprintMs, pb.SprintAtMs(biome)))
+                        + PbColumn(PbColSprintAt, FormatAtCell(sprintMs, pb.SprintAtMsOf(biome, _playstyle)))
                         + PbColumn(PbColSegment, FormatPb(segmentMs))
-                        + PbColumn(PbColSegmentAt, FormatAtCell(segmentMs, pb.SegmentAtMs(biome)));
+                        + PbColumn(PbColSegmentAt, FormatAtCell(segmentMs, pb.SegmentAtMsOf(biome, _playstyle)));
                 }
             }
         }
 
-        private static string FormatPb(long ms)
-        {
-            return ms > 0 ? PcsrColors.WrapNum(PcsrColors.Positive, CsrFormat.FormatClockMs(ms))
-                          : PcsrColors.Wrap(PcsrColors.Muted, "--:--.---");
-        }
-
-        // 平均完赛时间: 整局类只看胜局完赛, 所以样本就是完赛次数
-        // 没有样本时与"未达成"同样处理, 语义由位置表达, 不单独加标题
-        private static string FormatAverage(long avgMs, int samples)
-        {
-            if (avgMs <= 0 || samples <= 0) return PcsrColors.Wrap(PcsrColors.Muted, "--:--.---");
-            return PcsrColors.WrapNum(PcsrColors.Positive, CsrFormat.FormatClockMs(avgMs));
-        }
-
-        // 平均视图里"次列"显示样本数, 与最佳视图的达成时间同列同宽
-        // withSuffix: 卡片主数值旁需要说明这是完赛次数, 表格列里只写数字
-        private static string FormatSamples(int samples, bool withSuffix = false)
-        {
-            if (samples <= 0) return PcsrColors.Wrap(PcsrColors.Muted, CsrLoc.T("profile.pb.at_unset"));
-            string text = withSuffix ? CsrLoc.T("profile.avg.samples", samples) : samples.ToString();
-            return PcsrColors.Wrap(PcsrColors.Muted, text);
-        }
-
-        // 天阶卡 / 主卡在平均视图下的小字: "完成次数 N"
-        private static string FormatRuns(int samples)
-        {
-            if (samples <= 0) return PcsrColors.Wrap(PcsrColors.Muted, CsrLoc.T("profile.pb.at_unset"));
-            return PcsrColors.Wrap(PcsrColors.Muted, CsrLoc.T("profile.avg.runs", samples));
-        }
-
-        // 达成时间单元格: 没有成绩就没有时间; 有成绩但云端老数据缺时间时用 -- 占位
-        private static string FormatAtCell(long pbMs, long atMs)
-        {
-            if (pbMs <= 0) return PcsrColors.Wrap(PcsrColors.Muted, CsrLoc.T("profile.pb.at_unset"));
-            string text = CsrFormat.FormatAchievedAt(atMs);
-            return PcsrColors.Wrap(PcsrColors.Muted,
-                string.IsNullOrEmpty(text) ? CsrLoc.T("profile.pb.at_unset") : text);
-        }
-
-        // 卡片内的达成时间 (全山/天阶): 只有真的达成了才显示
-        private static string FormatAchievedAt(long pbMs, long atMs)
-        {
-            if (pbMs <= 0) return "";
-            string text = CsrFormat.FormatAchievedAt(atMs);
-            if (string.IsNullOrEmpty(text)) return "";
-            return PcsrColors.WrapNum(PcsrColors.Muted, CsrLoc.T("profile.pb.at", text));
-        }
-
-        // PB 表格列 (相对行左缘), 表头与数据行共用同一组常量
-        // 5 列: 群系 | 冲刺PB | 达成时间 | 赛段PB | 达成时间
-        private const float PbColSprint = 120f;
-        private const float PbColSprintAt = 240f;
-        private const float PbColSegment = 400f;
-        private const float PbColSegmentAt = 520f;
-        // 列宽基准: 窗口 840 - body 左右 26*2 = 788
-        private const float PbInner = 788f;
-
-        private static string PbColumn(float x, string text)
-        {
-            int pct = Mathf.Clamp(Mathf.RoundToInt(x / PbInner * 100f), 0, 99);
-            return "<pos=" + pct + "%>" + text;
-        }
 
         // ===== 偏好 =====
 
@@ -637,8 +526,15 @@ namespace PeakCSR
             LadderSyncService svc = LadderSyncService.Instance;
             if (svc != null)
             {
-                svc.PushProfile(biomeIndex, mc.Profile.DislikedMap, mc.Profile.FavoriteAscent,
-                    mc.Profile.FavoriteFormat, "", true, null);
+                svc.PushProfile(new ProfilePushRequest
+                {
+                    FavoriteMap = biomeIndex,
+                    DislikedMap = mc.Profile.DislikedMap,
+                    FavoriteAscent = mc.Profile.FavoriteAscent,
+                    FavoriteFormat = mc.Profile.FavoriteFormat,
+                    Nickname = "",
+                    KeepNickname = true
+                });
             }
             // 最爱可能顶掉了原有的最讨厌, 下拉要跟着同步
             if (_profileDislikedDropdown != null)
@@ -662,8 +558,16 @@ namespace PeakCSR
             if (svc != null)
             {
                 // 只改国籍, 昵称保持云端现值
-                svc.PushProfile(mc.Profile.FavoriteMap, mc.Profile.DislikedMap, mc.Profile.FavoriteAscent,
-                    mc.Profile.FavoriteFormat, country, "", true, null);
+                svc.PushProfile(new ProfilePushRequest
+                {
+                    FavoriteMap = mc.Profile.FavoriteMap,
+                    DislikedMap = mc.Profile.DislikedMap,
+                    FavoriteAscent = mc.Profile.FavoriteAscent,
+                    FavoriteFormat = mc.Profile.FavoriteFormat,
+                    Country = country,
+                    Nickname = "",
+                    KeepNickname = true
+                });
             }
             if (_profilePrefHint != null) _profilePrefHint.text = CsrLoc.T("profile.country.saved");
         }
@@ -691,8 +595,15 @@ namespace PeakCSR
             LadderSyncService svc = LadderSyncService.Instance;
             if (svc != null)
             {
-                svc.PushProfile(mc.Profile.FavoriteMap, biomeIndex, mc.Profile.FavoriteAscent,
-                    mc.Profile.FavoriteFormat, "", true, null);
+                svc.PushProfile(new ProfilePushRequest
+                {
+                    FavoriteMap = mc.Profile.FavoriteMap,
+                    DislikedMap = biomeIndex,
+                    FavoriteAscent = mc.Profile.FavoriteAscent,
+                    FavoriteFormat = mc.Profile.FavoriteFormat,
+                    Nickname = "",
+                    KeepNickname = true
+                });
             }
             RefreshPrefPreview();
         }
@@ -872,6 +783,18 @@ namespace PeakCSR
                 CsrLoc.T("profile.pb.mode.avg"), modeRight - modeBtnW, modeY, modeBtnW, 26f, 14f);
             _btnModeAvg.onClick.AddListener(new UnityAction(() => SetShowAverages(true)));
 
+            // 玩法互斥单选 (标准 / 纯体术): 独立台账, 放在来源行左侧
+            float playW = 76f;
+            float playGap = 6f;
+            float playX = 26f;
+            float playY = 644f;
+            _btnPlaystyleStd = PeakWindowStyle.CreatePill((RectTransform)pt, "PbPlayStd",
+                CsrLoc.T("profile.pb.mode.standard"), playX, playY, playW, 24f, 13f);
+            _btnPlaystyleStd.onClick.AddListener(new UnityAction(() => SetPlaystyle(PcsrPlaystyle.Standard)));
+            _btnPlaystylePure = PeakWindowStyle.CreatePill((RectTransform)pt, "PbPlayPure",
+                CsrLoc.T("profile.pb.mode.purebody"), playX + playW + playGap, playY, playW + 10f, 24f, 13f);
+            _btnPlaystylePure.onClick.AddListener(new UnityAction(() => SetPlaystyle(PcsrPlaystyle.PureBody)));
+
             // 来源提示固定在表格区右下角落
             _lblPbSource = UiKit.CreateTextRight(pt, "PbSource", CsrLoc.T("profile.pb.source"),
                 13f, PeakWindowStyle.TextMuted, 26f + (inner - 240f), 644f, 240f, 20f);
@@ -970,7 +893,7 @@ namespace PeakCSR
                 20f, PeakWindowStyle.Heading, 26f, 142f, prefColW, 28f);
             LocalizedTextBinder.Bind(_profileBiomeLabel, "profile.biome.label");
             _profileBiomeDropdown = PcsrDropdown.Create((RectTransform)pt, "ProfBiomeDropdown",
-                26f, 174f, prefColW, 42f, PcsrBiomes.Labels(CsrLoc.Current == CsrLanguage.ZhCn), -1, 17f);
+                26f, 174f, prefColW, 42f, PcsrBiomes.ColoredLabels(CsrLoc.Current == CsrLanguage.ZhCn), -1, 17f);
             _profileBiomeDropdown.OnValueChanged = OnBiomeChanged;
             _profileBiomeDropdown.SetValue(-1, false);
 
@@ -978,7 +901,7 @@ namespace PeakCSR
                 20f, PeakWindowStyle.Heading, prefCol2X, 142f, prefColW, 28f);
             LocalizedTextBinder.Bind(_profileDislikedLabel, "profile.disliked.label");
             _profileDislikedDropdown = PcsrDropdown.Create((RectTransform)pt, "ProfDislikedDropdown",
-                prefCol2X, 174f, prefColW, 42f, PcsrBiomes.Labels(CsrLoc.Current == CsrLanguage.ZhCn), -1, 17f);
+                prefCol2X, 174f, prefColW, 42f, PcsrBiomes.ColoredLabels(CsrLoc.Current == CsrLanguage.ZhCn), -1, 17f);
             _profileDislikedDropdown.OnValueChanged = OnDislikedChanged;
             _profileDislikedDropdown.SetValue(-1, false);
 
@@ -1071,6 +994,7 @@ namespace PeakCSR
             _profileIsSelf = true;
             _profileSteamId = mySteamId;
             _showAverages = false;
+            _playstyle = PcsrPlaystyle.Standard;
             NativeUiFactory.EnsureCanvasAlive();
             NativeUiFactory.EnsureTopMost();
             SetTab(Tab.Overview);
@@ -1164,8 +1088,17 @@ namespace PeakCSR
             int favAsc = mc != null ? mc.Profile.FavoriteAscent : -999;
             int favFmt = mc != null ? mc.Profile.FavoriteFormat : -1;
             string country = mc != null ? mc.Profile.Country : PcsrCountries.Unset;
-            svc.PushProfile(favMap, dislikeMap, favAsc, favFmt, country, nick, false, (ok, err) =>
+            svc.PushProfile(new ProfilePushRequest
             {
+                FavoriteMap = favMap,
+                DislikedMap = dislikeMap,
+                FavoriteAscent = favAsc,
+                FavoriteFormat = favFmt,
+                Country = country,
+                Nickname = nick,
+                KeepNickname = false,
+                OnDone = (ok, err) =>
+                {
                 _profileNickBusy = false;
                 if (_profileNickSave != null) _profileNickSave.interactable = true;
                 if (ok)
@@ -1175,10 +1108,33 @@ namespace PeakCSR
                     if (host != null) host.RefreshAll();
                     return;
                 }
-                PeakCsrPrompt.Info(CsrLoc.T("profile.nick.label"),
-                    CsrLoc.T("profile.nick.failed", DescribeProfileError(err)));
+                    PeakCsrPrompt.Info(CsrLoc.T("profile.nick.label"),
+                        CsrLoc.T("profile.nick.failed", DescribeProfileError(err)));
+                }
             });
         }
+
+        // ===== 展示格式化 (委托 ProfileCardFormatting) =====
+        private const float PbColSprint = ProfileCardFormatting.PbColSprint;
+        private const float PbColSprintAt = ProfileCardFormatting.PbColSprintAt;
+        private const float PbColSegment = ProfileCardFormatting.PbColSegment;
+        private const float PbColSegmentAt = ProfileCardFormatting.PbColSegmentAt;
+
+        private static string FormatPb(long ms) { return ProfileCardFormatting.FormatPb(ms); }
+        private static string FormatAverage(long avgMs, int samples) { return ProfileCardFormatting.FormatAverage(avgMs, samples); }
+        private static string FormatSamples(int samples, bool withSuffix = false) { return ProfileCardFormatting.FormatSamples(samples, withSuffix); }
+        private static string FormatRuns(int samples) { return ProfileCardFormatting.FormatRuns(samples); }
+        private static string FormatAtCell(long pbMs, long atMs) { return ProfileCardFormatting.FormatAtCell(pbMs, atMs); }
+        private static string FormatAchievedAt(long pbMs, long atMs) { return ProfileCardFormatting.FormatAchievedAt(pbMs, atMs); }
+        private static string PbColumn(float x, string text) { return ProfileCardFormatting.PbColumn(x, text); }
+        private string BuildTableHeader(string sprintCol, string segmentCol, string sprintAtCol, string segmentAtCol)
+        {
+            return ProfileCardFormatting.BuildTableHeader(sprintCol, segmentCol, sprintAtCol, segmentAtCol);
+        }
+        private static void SetPillText(Button pill, string text) { ProfileCardFormatting.SetPillText(pill, text); }
+        private static void ApplyModeButtonStyle(Button pill, bool selected) { ProfileCardFormatting.ApplyModeButtonStyle(pill, selected); }
+        private static Color HexColor(string hex) { return ProfileCardFormatting.HexColor(hex); }
+        private static string BuildFavoriteLine(CloudProfile p, bool isSelf) { return ProfileCardFormatting.BuildFavoriteLine(p, isSelf); }
 
         private static string DescribeProfileError(string err)
         {

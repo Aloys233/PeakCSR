@@ -23,6 +23,8 @@ namespace PeakCSR
         private TextMeshProUGUI _lblAscent;
         private TextMeshProUGUI _lblMultiplier;
         private Button _btnRated;
+        private Button _btnPlaystyleStandard;
+        private Button _btnPlaystylePureBody;
         private Button _btnPractice;
         private TMP_InputField _inputInvite;
 
@@ -63,11 +65,22 @@ namespace PeakCSR
             _btnAscentPlus.onClick.AddListener(new UnityAction(OnAscentPlus));
             _lblMultiplier = UiKit.CreateText(Box, "LblMult", "", 18f, PeakWindowStyle.TextMuted, BoxPad + 252f, 172f, inner - 252f, 40f);
 
-            // 计分开关: 与"开始练习"同一行左右并排, 后者只在非计分模式下出现
-            float ratedW = 240f;
+            // 计分开关 + 玩法互斥单选 + 练习按钮同一行左右并排
+            float ratedW = 150f;
             _btnRated = PeakWindowStyle.CreatePill(Box, "BtnRated", CsrLoc.T("hud.invite.rated"), BoxPad, 228f, ratedW, 40f, 18f);
             _btnRated.onClick.AddListener(new UnityAction(OnRatedToggled));
             LocalizedTextBinder.BindPill(_btnRated, "hud.invite.rated");
+
+            // 玩法维度互斥单选: 标准玩法 / 纯体术只能二选一
+            float playW = 100f;
+            float playGap = 6f;
+            float playX = BoxPad + ratedW + 8f;
+            _btnPlaystyleStandard = PeakWindowStyle.CreatePill(Box, "BtnPlaystyleStd",
+                CsrLoc.T("playstyle.standard"), playX, 228f, playW, 40f, 16f);
+            _btnPlaystyleStandard.onClick.AddListener(new UnityAction(OnPlaystyleStandardClicked));
+            _btnPlaystylePureBody = PeakWindowStyle.CreatePill(Box, "BtnPlaystylePure",
+                CsrLoc.T("playstyle.purebody"), playX + playW + playGap, 228f, playW, 40f, 16f);
+            _btnPlaystylePureBody.onClick.AddListener(new UnityAction(OnPlaystylePureBodyClicked));
 
             UiKit.CreateText(Box, "LblInvite", CsrLoc.T("win.lbl.invite"), 20f, PeakWindowStyle.Heading, BoxPad, 280f, inner, 26f);
             LocalizedTextBinder.Bind(Box.transform.Find("LblInvite").GetComponent<TMP_Text>(), "win.lbl.invite");
@@ -86,10 +99,10 @@ namespace PeakCSR
             LocalizedTextBinder.BindPill(join, "hud.invite.join");
             LocalizedTextBinder.BindPill(hostBtn, "hud.invite.host");
 
-            // 练习开关: 紧贴计分开关右侧, 仅在"练习模式(不计分)"下显示
-            float practiceX = BoxPad + ratedW + 12f;
+            // 练习开关: 紧贴玩法单选右侧, 仅在"练习模式(不计分)"下显示
+            float practiceX = playX + playW * 2f + playGap + 8f;
             _btnPractice = PeakWindowStyle.CreatePill(Box, "BtnPractice", CsrLoc.T("practice.btn.start"),
-                practiceX, 228f, inner - ratedW - 12f, 40f, 18f);
+                practiceX, 228f, inner - (practiceX - BoxPad), 40f, 18f);
             _btnPractice.onClick.AddListener(new UnityAction(OnPracticeClicked));
             RefreshPracticeButton();
         }
@@ -139,6 +152,21 @@ namespace PeakCSR
             _host.RefreshAll();
         }
 
+        // 玩法互斥单选: 纯体术禁止开箱/雕像, ELO 基础分 1.25x
+        private void OnPlaystyleStandardClicked()
+        {
+            if (Mc == null) return;
+            Mc.SelectedPlaystyle = PcsrPlaystyle.Standard;
+            _host.RefreshAll();
+        }
+
+        private void OnPlaystylePureBodyClicked()
+        {
+            if (Mc == null) return;
+            Mc.SelectedPlaystyle = PcsrPlaystyle.PureBody;
+            _host.RefreshAll();
+        }
+
         private void OnJoinClicked()
         {
             if (Mc != null && _inputInvite != null)
@@ -168,7 +196,12 @@ namespace PeakCSR
             {
                 // 排位对局进行中不允许开练习: 1v1 只能存在一个对局
                 if (Mc.State != CsMatchState.Idle && Mc.State != CsMatchState.Finished) return;
-                pc.StartPractice(Mc.SelectedFormat, Mc.SelectedAscent);
+                if (pc.StartPractice(Mc.SelectedFormat, Mc.SelectedAscent, Mc.SelectedPlaystyle)
+                    && _host != null && _host.IsOpen)
+                {
+                    // 点击开始练习后立刻收起排位中心, 不等状态事件
+                    _host.Close();
+                }
             }
             _host.RefreshDynamic();
         }
@@ -180,6 +213,8 @@ namespace PeakCSR
             PeakWindowStyle.SetPillSelected(_btnHardcore, Mc.SelectedFormat == PcsrRuleFormat.HardcoreAscent4);
             PeakWindowStyle.SetPillSelected(_btnSprint, Mc.SelectedFormat == PcsrRuleFormat.BiomeSprint);
             PeakWindowStyle.SetPillSelected(_btnRated, Mc.IsRatedMatch);
+            PeakWindowStyle.SetPillSelected(_btnPlaystyleStandard, Mc.SelectedPlaystyle == PcsrPlaystyle.Standard);
+            PeakWindowStyle.SetPillSelected(_btnPlaystylePureBody, Mc.SelectedPlaystyle == PcsrPlaystyle.PureBody);
 
             bool idle = Mc.State == CsMatchState.Idle;
             UiKit.SetActive(_btnAscentMinus, idle);
@@ -193,6 +228,8 @@ namespace PeakCSR
             if (_btnHardcore != null) _btnHardcore.interactable = canSwitch;
             if (_btnSprint != null) _btnSprint.interactable = canSwitch;
             if (_btnRated != null) _btnRated.interactable = canSwitch;
+            if (_btnPlaystyleStandard != null) _btnPlaystyleStandard.interactable = canSwitch;
+            if (_btnPlaystylePureBody != null) _btnPlaystylePureBody.interactable = canSwitch;
 
             // 到区间边界时按钮变灰: 保留可见, 让玩家看到"到头了", 而不是点了没反应
             int minAscent, maxAscent;
@@ -206,12 +243,14 @@ namespace PeakCSR
             }
             if (_lblMultiplier != null)
             {
-                double mult = EloEngine.GetModeMultiplier(Mc.SelectedFormat, Mc.SelectedAscent);
+                double mult = EloEngine.GetModeMultiplier(Mc.SelectedFormat, Mc.SelectedAscent, 0, Mc.SelectedPlaystyle);
                 _lblMultiplier.text = CsrLoc.T("win.lbl.mult2", mult.ToString("F2"));
             }
 
             PeakWindowStyle.SetPillText(_btnRated,
                 Mc.IsRatedMatch ? ("● " + CsrLoc.T("hud.invite.rated")) : ("○ " + CsrLoc.T("hud.invite.unrated")));
+            PeakWindowStyle.SetPillText(_btnPlaystyleStandard, CsrLoc.T("playstyle.standard"));
+            PeakWindowStyle.SetPillText(_btnPlaystylePureBody, CsrLoc.T("playstyle.purebody"));
 
             RefreshPracticeButton();
         }

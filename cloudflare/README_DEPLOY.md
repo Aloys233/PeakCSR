@@ -171,6 +171,9 @@ Invoke-RestMethod -Uri "https://你的地址/api/admin" -Method Post `
 | `recent` | `limit`（可选，默认 20） | 列出最近结算的对局，用来找要作废的 `matchKey` |
 | `void` | `matchKey`，或 `inviteCode` + `seed` | 作废某场对局，回滚双方 ELO 与胜负场次 |
 | `set-elo` | `steamId`、`elo` | 直接改某人的 ELO（会同时更新 Peak） |
+| `list-pbs` | `steamId` | 列出某人的全部 PB，定位要修的 `category`/`subKey` |
+| `delete-pb` | `steamId`、`category`、`subKey`（可选） | 删除某人的 PB（不传 `subKey` 则删该类别全部） |
+| `set-pb` | `steamId`、`category`、`subKey`、`timeMs` 等 | 直接覆盖某条 PB，绕过"更快才覆盖"守卫，用于修复脏值卡死 |
 | `reset` | 无 | 清空所有对局与战绩，保留玩家档案 |
 | `wipe` | 无 | 连玩家档案一起清空 |
 

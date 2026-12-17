@@ -122,7 +122,8 @@ namespace PeakCSR
             PcsrRuleFormat format;
             int ascent;
             string roomCode;
-            ResolveLocalState(out phase, out format, out ascent, out roomCode);
+            PcsrPlaystyle playstyle;
+            ResolveLocalState(out phase, out format, out ascent, out roomCode, out playstyle);
             // 状态解析不出来不去动脏标记: 保留到下一帧再试, 否则这次跳变会凭空丢失
             if (string.IsNullOrEmpty(phase)) return;
 
@@ -147,15 +148,15 @@ namespace PeakCSR
             _dirty = false;
             _lastDirtyFlushAt = now;
             _lastSentPhase = phase;
-            _lastSentWasCounted = phase == "queued" || phase == "active";
-            StartCoroutine(HeartbeatRoutine(steamId, phase, (int)format, ascent, roomCode));
+            _lastSentWasCounted = phase == "queued" || phase == "active" || phase == "spectating";
+            StartCoroutine(HeartbeatRoutine(steamId, phase, (int)format, ascent, roomCode, (int)playstyle));
         }
 
-        private IEnumerator HeartbeatRoutine(string steamId, string phase, int format, int ascent, string roomCode)
+        private IEnumerator HeartbeatRoutine(string steamId, string phase, int format, int ascent, string roomCode, int playstyle)
         {
             bool ok = false;
             PresenceSnapshot snap = null;
-            yield return _client.PushPresence(steamId, phase, format, ascent, roomCode,
+            yield return _client.PushPresence(steamId, phase, format, ascent, roomCode, playstyle,
                 delegate (bool success, PresenceSnapshot s) { ok = success; snap = s; });
 
             _inFlight = false;
@@ -223,7 +224,7 @@ namespace PeakCSR
                 if (Time.realtimeSinceStartup < _nextHeartbeatAt) return;
             }
             // 记住自己上一刻还占着在线名额, 兜底扣减靠它判断
-            _lastSentWasCounted = _lastSentPhase == "queued" || _lastSentPhase == "active";
+            _lastSentWasCounted = _lastSentPhase == "queued" || _lastSentPhase == "active" || _lastSentPhase == "spectating";
             _lastSentPhase = "idle";
             _dirty = false;
             _nextHeartbeatAt = Time.realtimeSinceStartup + IdleReconcileSeconds;
@@ -233,7 +234,7 @@ namespace PeakCSR
         private IEnumerator OfflineRoutine(string steamId)
         {
             PresenceSnapshot snap = null;
-            yield return _client.PushPresence(steamId, "idle", -1, -1, "", delegate (bool ok, PresenceSnapshot s) { snap = s; });
+            yield return _client.PushPresence(steamId, "idle", -1, -1, "", 0, delegate (bool ok, PresenceSnapshot s) { snap = s; });
 
             // DELETE 的回执本身就是删完后的聚合: 采纳它, 面板才能立刻回落,
             // 而不是继续渲染那份还带着自己 active=1 的旧快照
@@ -257,18 +258,47 @@ namespace PeakCSR
             PcsrRuleFormat format;
             int ascent;
             string roomCode;
-            ResolveLocalState(out phase, out format, out ascent, out roomCode);
+            PcsrPlaystyle playstyle;
+            ResolveLocalState(out phase, out format, out ascent, out roomCode, out playstyle);
             if (!string.IsNullOrEmpty(phase) && phase != _lastSentPhase) MarkDirty();
         }
 
-        // 本机当前状态 -> (phase, format, ascent, roomCode)
-        // phase: "queued" 排队中 / "active" 激战中 / "idle" 不在玩
-        private void ResolveLocalState(out string phase, out PcsrRuleFormat format, out int ascent, out string roomCode)
+        // 本机当前状态 -> (phase, format, ascent, roomCode, playstyle)
+        // phase: "queued" 排队中 / "active" 激战中 / "spectating" 观战中 / "idle" 不在玩
+        private void ResolveLocalState(out string phase, out PcsrRuleFormat format, out int ascent, out string roomCode,
+            out PcsrPlaystyle playstyle)
         {
             phase = "";
             format = PcsrRuleFormat.StandardAllPeak;
             ascent = 0;
             roomCode = "";
+            playstyle = PcsrPlaystyle.Standard;
+
+            // 观战者 (外部 WATCH 进房或跑完后转观战): PCSR 房内计入观战人数
+            try
+            {
+                if (PcsrLiveRaceGate.IsWatchingOthers() && PcsrLiveRaceGate.IsPcsrRoom())
+                {
+                    RaceInfo race = PcsrLiveRaceGate.CurrentRace;
+                    if (race != null)
+                    {
+                        PcsrRuleFormat fmt;
+                        int asc;
+                        bool rated;
+                        PcsrPlaystyle ps;
+                        RoomMagicCodec.ParseMagicAutoEndMs(race.AutoEndMs, out fmt, out asc, out rated, out ps);
+                        phase = "spectating";
+                        format = fmt;
+                        ascent = asc;
+                        playstyle = ps;
+                        roomCode = race.InviteCode ?? "";
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+            }
 
             MatchCoordinator mc = MatchCoordinator.Instance;
             if (mc == null) return;
@@ -282,6 +312,7 @@ namespace PeakCSR
 
             format = s.Format;
             ascent = s.Ascent;
+            playstyle = s.Playstyle;
             roomCode = s.InviteCode ?? "";
 
             switch (s.State)

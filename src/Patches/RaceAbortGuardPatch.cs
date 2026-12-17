@@ -3,6 +3,7 @@ using HarmonyLib;
 using RankedPeak.Live;
 using RankedPeak.Services;
 using RankedPeak.Timer;
+using RankedPeak.Ui;
 
 namespace PeakCSR
 {
@@ -17,9 +18,9 @@ namespace PeakCSR
     //      -> PCSR 的协议通道与心跳一起消失
     //   结果: 两人都爬得好好的, 却同时被作废, 谁也没掉出房间
     //
-    // 关键事实: PCSR 的胜负只依赖 PEAK/DIED/LEAVE 协议, 不读 race.Status。
-    // 服务端收尾只意味着"这一局不再由 RANKED 记分", 不代表两人不能跑完。
-    // 所以这里要保住两样东西: 本地 run (计时/分段/终点信号) 与实时通道。
+    // 关键事实: PCSR 的胜负只依赖 PEAK/DIED/LEAVE 协议, 不读 race.Status
+    // 服务端收尾只意味着"这一局不再由 RANKED 记分", 不代表两人不能跑完
+    // 所以这里要保住两样东西: 本地 run (计时/分段/终点信号) 与实时通道
     public static class RaceAbortGuard
     {
         // 本局是否仍处于"PCSR 会话正在跑, 尚未结算"且本地 run 还在计时
@@ -113,7 +114,7 @@ namespace PeakCSR
 
         // 每帧调用, 但正常对局几乎零开销:
         // 这里先做最便宜的两步短路 (一次静态访问 + 一次字符串比较), 只有服务端真的
-        // 收尾了本场 race 才会往下走。正常 running 状态在第一个 if 就返回。
+        // 收尾了本场 race 才会往下走。正常 running 状态在第一个 if 就返回
         public static void PumpLiveWhileRetired()
         {
             try
@@ -151,12 +152,16 @@ namespace PeakCSR
 
         // 服务端收尾会把两人都标成 dnf, 但仍在发新鲜 Live 帧的人其实还在爬
         // 把这类参与者的状态拉回 running, 面板才不会一直显示"未完成"
+        //
+        // 本机自己不在 PeerSteamIds 里 (那是服务端下发的其他槽位), 不能走 HasFreshFrame,
+        // 否则对面那行能恢复、自己那行会永远停在 dnf。本机的证据是本地计时器还在走
         private static void RestoreRunningState(RaceInfo race)
         {
             if (race == null || race.Participants == null) return;
             RaceLiveConnection conn = RaceLiveConnection.Instance;
             if (conn == null || !conn.IsConnected || !conn.IsActive) return;
 
+            bool selfTicking = IsLocalRunStillTicking();
             for (int i = 0; i < race.Participants.Count; i++)
             {
                 RaceParticipant p = race.Participants[i];
@@ -164,6 +169,12 @@ namespace PeakCSR
                 if (p.State != "dnf") continue;
                 // 有阵亡记录的是真死, 不能改
                 if (p.Deaths > 0) continue;
+                if (PcsrLiveRaceGate.IsSelf(p))
+                {
+                    if (!selfTicking) continue;
+                    p.State = "running";
+                    continue;
+                }
                 if (!HasFreshFrame(conn, p.SteamId)) continue;
                 p.State = "running";
             }
@@ -239,6 +250,29 @@ namespace PeakCSR
             catch
             {
                 return true;
+            }
+        }
+    }
+
+    // 服务端提前收尾把 race 标成 finished 后, RaceService.InRace 变成 false,
+    // 原生聊天框的 ModeAllows 会判定"没有正在进行的比赛"并隐藏整个面板,
+    // 于是 PCSR 的"继续完赛"系统消息虽然已经写进列表却看不见。
+    // 这里只在 PCSR 房且本机仍在跑图时放行, 聊天开关/手动隐藏/错误场景仍由 GateReason 自己把关。
+    [HarmonyPatch(typeof(LiveChatOverlay), "ModeAllows")]
+    public static class LiveChatRetiredVisibilityPatch
+    {
+        public static void Postfix(ref bool __result)
+        {
+            if (__result) return;
+            try
+            {
+                if (!PcsrLiveRaceGate.IsPcsrRoom()) return;
+                MatchSession session;
+                if (!RaceAbortGuard.IsProtectedRace(out session)) return;
+                __result = true;
+            }
+            catch
+            {
             }
         }
     }

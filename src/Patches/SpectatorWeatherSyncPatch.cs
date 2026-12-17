@@ -59,6 +59,15 @@ namespace PeakCSR
             return true;
         }
 
+        // 跨局/退出观战时清掉时钟锚点, 避免下一局沿用旧房间的基准
+        public static void Forget()
+        {
+            _anchorMs = -1;
+            _anchorAt = 0f;
+            _anchorSeed = 0;
+            _anchorRoom = null;
+        }
+
         // Live 流里所有 peer 的最大已跑时长; 没有任何 peer 数据时返回 -1
         private static long LeadingTimeMs()
         {

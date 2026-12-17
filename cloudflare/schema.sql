@@ -11,6 +11,8 @@ CREATE INDEX IF NOT EXISTS idx_settled_verify ON settled_matches(verify_method, 
 
 CREATE INDEX IF NOT EXISTS idx_settled_at ON settled_matches(settled_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_key ON match_reports(invite_code, seed, created_at);
+CREATE INDEX IF NOT EXISTS idx_reports_reporter ON match_reports(reporter_steam_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reports_opponent ON match_reports(opponent_steam_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS player_pbs (steam_id TEXT NOT NULL, category INTEGER NOT NULL, sub_key INTEGER NOT NULL, time_ms INTEGER NOT NULL, level_index INTEGER NOT NULL DEFAULT 0, seed INTEGER NOT NULL DEFAULT 0, ascent INTEGER NOT NULL DEFAULT 0, format INTEGER NOT NULL DEFAULT 0, achieved_at INTEGER NOT NULL, finishes INTEGER NOT NULL DEFAULT 0, total_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (steam_id, category, sub_key));
 CREATE INDEX IF NOT EXISTS idx_pbs_steam ON player_pbs(steam_id);
@@ -55,4 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_presence_snapshots_at ON presence_snapshots(bucke
 -- 后续若要暴露"私密但计分"的对局才需要补上上报链路, 在此之前查询里带
 -- WHERE is_private_room = 0 只是空操作。
 
--- 旧库升级: presence 表 (实时在线状态) 与 presence_snapshots (趋势快照) 
+-- 旧库升级: presence 表 (实时在线状态) 与 presence_snapshots (趋势快照)
+-- 旧库升级: 为战报按玩家回溯补索引 (加速占位名自愈与 admin player 查档)
+-- CREATE INDEX IF NOT EXISTS idx_reports_reporter ON match_reports(reporter_steam_id, created_at DESC);
+-- CREATE INDEX IF NOT EXISTS idx_reports_opponent ON match_reports(opponent_steam_id, created_at DESC);

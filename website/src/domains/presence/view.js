@@ -111,8 +111,7 @@ export function mountPresenceChart(canvas, points) {
   tooltip.className = "chart-tooltip";
   tooltip.hidden = true;
   wrap.appendChild(tooltip);
-  const root = getComputedStyle(document.documentElement);
-  const color = (name) => root.getPropertyValue(name).trim();
+  const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   let activeIndex = -1;
   let geometry = null;
 
@@ -148,7 +147,7 @@ export function mountPresenceChart(canvas, points) {
       const y = pad.top + plotH * i / 4;
       const value = Math.round(max - range * i / 4);
       ctx.beginPath();
-      ctx.strokeStyle = "rgba(238,240,246,.09)";
+      ctx.strokeStyle = color("--chart-grid") || "rgba(238,240,246,.09)";
       ctx.lineWidth = 1;
       ctx.moveTo(pad.left, y);
       ctx.lineTo(width - pad.right, y);
@@ -159,8 +158,8 @@ export function mountPresenceChart(canvas, points) {
 
     if (coords.length > 1) {
       const fill = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
-      fill.addColorStop(0, "rgba(74,222,128,.22)");
-      fill.addColorStop(1, "rgba(74,222,128,0)");
+      fill.addColorStop(0, color("--chart-live-fill-top") || "rgba(74,222,128,.22)");
+      fill.addColorStop(1, color("--chart-live-fill-bottom") || "rgba(74,222,128,0)");
       ctx.beginPath();
       ctx.moveTo(coords[0].x, pad.top + plotH);
       coords.forEach((p) => ctx.lineTo(p.x, p.y));
@@ -229,11 +228,17 @@ export function mountPresenceChart(canvas, points) {
   canvas.addEventListener("pointerdown", onPointer);
   canvas.addEventListener("pointerleave", hidePoint);
   canvas.addEventListener("blur", hidePoint);
+  const onThemeChange = () => {
+    if (activeIndex >= 0) showPoint(activeIndex);
+    else draw();
+  };
+  window.addEventListener("pcsr-theme-change", onThemeChange);
   const observer = new ResizeObserver(() => draw());
   observer.observe(wrap);
   draw();
   return () => {
     observer.disconnect();
+    window.removeEventListener("pcsr-theme-change", onThemeChange);
     canvas.removeEventListener("pointermove", onPointer);
     canvas.removeEventListener("pointerdown", onPointer);
     canvas.removeEventListener("pointerleave", hidePoint);

@@ -12,7 +12,7 @@ function landscape() {
     <path class="contour" d="M455 484c138-34 211-14 290-64s145-54 264-25 131 12 171 5M488 506c137-29 217-3 304-49s142-42 243-16 109 19 145 8M651 352c72-8 96-58 143-79s89-6 124 19 75 39 128 19M712 320c46-13 64-51 101-61s68 9 94 26 57 26 97 12"/>
     <path class="route" d="M650 474c61-44 83-71 120-79s51-48 72-75 58-34 74-69"/>
     <circle class="route-dot" cx="650" cy="474" r="4"/><circle class="route-dot" cx="916" cy="251" r="5"/>
-    <path d="m916 251 0-38m0 0 31 9-31 9" fill="none" stroke="#ff9a45" stroke-width="2"/>
+    <path class="summit-flag" d="m916 251 0-38m0 0 31 9-31 9"/>
   </svg>`;
 }
 

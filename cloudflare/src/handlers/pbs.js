@@ -2,7 +2,7 @@
 //
 // 全量存放: 全山 1 + 天阶 N + 单群系冲刺 11 + 群系赛段 10 (顶峰不单独成段) 左右,
 // 单人量级几十行, 在 D1 免费额度下完全可忽略, 因此不做摘要裁剪。
-import { jsonResp } from "../lib/http.js";
+import { jsonResp, isValidSteamId } from "../lib/http.js";
 import { sha256Hex16, SHARED_SALT } from "../lib/crypto.js";
 
 const MAX_PBS_PER_PLAYER = 64;
@@ -46,7 +46,7 @@ function clampAchievedAt(v) {
 // GET /api/pbs?steamId=xxx
 export async function handlePbsGet(url, env) {
   const steamId = (url.searchParams.get("steamId") || "").trim();
-  if (!steamId) return jsonResp({ ok: false, error: "Missing steamId" }, 400);
+  if (!isValidSteamId(steamId)) return jsonResp({ ok: false, error: "Invalid steamId" }, 400);
 
   const { results } = await env.DB.prepare(
     `SELECT category, sub_key, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms
@@ -80,7 +80,7 @@ export async function handlePbsPost(body, env) {
   const signature = String(body.signature || "")
     .trim()
     .toLowerCase();
-  if (!steamId) return jsonResp({ ok: false, error: "Missing steamId" }, 400);
+  if (!isValidSteamId(steamId)) return jsonResp({ ok: false, error: "Invalid steamId" }, 400);
 
   const raw = Array.isArray(body.pbs) ? body.pbs : [];
   if (raw.length === 0) return jsonResp({ ok: true, status: "empty", applied: 0 }, 200);
@@ -96,14 +96,15 @@ export async function handlePbsPost(body, env) {
     const subKey = clampSubKey(it.subKey);
     const timeMs = parseInt(it.timeMs, 10);
     if (category < 0 || subKey < 0) continue;
-    if (!Number.isFinite(timeMs) || timeMs < minTimeFor(category) || timeMs > MAX_TIME_MS) continue;
+    const minMs = minTimeFor(category);
+    if (!Number.isFinite(timeMs) || timeMs < minMs || timeMs > MAX_TIME_MS) continue;
     // 平均用时原料: 客户端不上报时按 0 处理 (老客户端)
-    // MAX_FINISHES 是一个长的对局生涯上限
+    // MAX_FINISHES 是一个长的对局生涯上限; 均时不得低于该类目的物理下限或高于单局上限
     let finishes = parseInt(it.finishes, 10) || 0;
     let totalMs = parseInt(it.totalMs, 10) || 0;
     if (finishes < 0 || finishes > MAX_FINISHES) finishes = 0;
     if (totalMs < 0 || totalMs > MAX_TIME_MS * MAX_FINISHES) totalMs = 0;
-    if (finishes === 0 || totalMs === 0) {
+    if (finishes === 0 || totalMs === 0 || totalMs < finishes * minMs || totalMs > finishes * MAX_TIME_MS) {
       finishes = 0;
       totalMs = 0;
     }
@@ -139,63 +140,43 @@ export async function handlePbsPost(body, env) {
   }
 
   const now = Date.now();
-  const statements = entries.flatMap(function (e) {
-    // 客户端带了达成时间就用它, 否则退回服务器当前时间 (仅用于首次插入)
-    const achievedAt = e.achievedAt > 0 ? e.achievedAt : now;
-    // 只有更快才覆盖; 同毫秒保留先达成的记录
-    //
-    // 覆盖时的 achieved_at 用 COALESCE(excluded, 原值)
-    // 客户端没带时间(0)时保留库里原有的达成时间
-    // 平均用时原料与最快值各写一条独立语句
-    return [
-      env.DB.prepare(
-        `INSERT INTO player_pbs (steam_id, category, sub_key, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(steam_id, category, sub_key) DO UPDATE SET
-           time_ms = excluded.time_ms,
-           level_index = excluded.level_index,
-           seed = excluded.seed,
-           ascent = excluded.ascent,
-           format = excluded.format,
-           achieved_at = CASE WHEN excluded.achieved_at > 0 THEN excluded.achieved_at
-                              ELSE player_pbs.achieved_at END
-         WHERE excluded.time_ms < player_pbs.time_ms`,
-      ).bind(
-        steamId,
-        e.category,
-        e.subKey,
-        e.timeMs,
-        e.levelIndex,
-        e.seed,
-        e.ascent,
-        e.format,
-        achievedAt,
-        e.finishes,
-        e.totalMs,
-      ),
-      // 原料按完赛次数取大做单调合并, 重复提交同一批数据是无害的
-      env.DB.prepare(
-        `INSERT INTO player_pbs (steam_id, category, sub_key, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(steam_id, category, sub_key) DO UPDATE SET
-           finishes = MAX(player_pbs.finishes, excluded.finishes),
-           total_ms = CASE WHEN excluded.finishes > player_pbs.finishes
-                           THEN excluded.total_ms ELSE player_pbs.total_ms END
-         WHERE excluded.finishes > 0 AND excluded.finishes >= player_pbs.finishes`,
-      ).bind(
-        steamId,
-        e.category,
-        e.subKey,
-        e.timeMs,
-        e.levelIndex,
-        e.seed,
-        e.ascent,
-        e.format,
-        achievedAt,
-        e.finishes,
-        e.totalMs,
-      ),
-    ];
+  // 每条 PB 合并为单条原子 UPSERT:
+  //   - PB 成绩列只在 excluded.time_ms < player_pbs.time_ms 时覆盖;
+  //     更新时客户端没带 achievedAt(0) 则保留库里原有达成时间, 首次插入才回退为 now
+  //   - finishes/total_ms 只在 excluded.finishes > player_pbs.finishes 时单调推进
+  //   - WHERE 守卫保证两项都无变化时 0 磁盘写
+  const statements = entries.map(function (e) {
+    const insertAchievedAt = e.achievedAt > 0 ? e.achievedAt : now;
+    return env.DB.prepare(
+      `INSERT INTO player_pbs (steam_id, category, sub_key, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(steam_id, category, sub_key) DO UPDATE SET
+         time_ms = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.time_ms ELSE player_pbs.time_ms END,
+         level_index = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.level_index ELSE player_pbs.level_index END,
+         seed = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.seed ELSE player_pbs.seed END,
+         ascent = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.ascent ELSE player_pbs.ascent END,
+         format = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.format ELSE player_pbs.format END,
+         achieved_at = CASE WHEN excluded.time_ms < player_pbs.time_ms
+                            THEN (CASE WHEN ? > 0 THEN ? ELSE player_pbs.achieved_at END)
+                            ELSE player_pbs.achieved_at END,
+         finishes = CASE WHEN excluded.finishes > player_pbs.finishes THEN excluded.finishes ELSE player_pbs.finishes END,
+         total_ms = CASE WHEN excluded.finishes > player_pbs.finishes THEN excluded.total_ms ELSE player_pbs.total_ms END
+       WHERE excluded.time_ms < player_pbs.time_ms OR excluded.finishes > player_pbs.finishes`,
+    ).bind(
+      steamId,
+      e.category,
+      e.subKey,
+      e.timeMs,
+      e.levelIndex,
+      e.seed,
+      e.ascent,
+      e.format,
+      insertAchievedAt,
+      e.finishes,
+      e.totalMs,
+      e.achievedAt,
+      e.achievedAt,
+    );
   });
 
   await env.DB.batch(statements);

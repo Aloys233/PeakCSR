@@ -37,3 +37,17 @@ export function sanitizeNickname(raw) {
   if (out.length > 0 && out.length < NICK_MIN_LEN) return "";
   return out;
 }
+
+// Steam 显示名清洗: 剥离 TMP 富文本标签与控制字符, 保留原始多语言字符与符号
+export function sanitizePlayerName(raw, fallback = "") {
+  if (raw === null || raw === undefined) return fallback;
+  let s = String(raw);
+  let before;
+  do {
+    before = s;
+    s = s.replace(TMP_TAG_RE, "");
+  } while (s !== before);
+  s = s.replace(/[<>]/g, "").replace(/[\u0000-\u001f\u007f]/g, " ");
+  s = s.replace(/\s{2,}/g, " ").trim().slice(0, 32);
+  return s || fallback;
+}

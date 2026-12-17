@@ -9,8 +9,8 @@ export async function handleHistory(url, env) {
   // 单行只有十几列窄字段, 500 行响应仍在几十 KB 量级, D1 行读取额度可接受
   const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get("limit") || "100", 10)));
 
-  // LEFT JOIN 双方档案取昵称/Steam 名: 战报回看页必须显示对手是谁。
-  // 用 LEFT JOIN 而不是 JOIN 是因为对手可能因为清理而没留下 players 行。
+  // 拆分 winner / loser 两路分别走 idx_settled_winner / idx_settled_loser 索引有序裁剪,
+  // 避免 OR + ORDER BY 退化为临时表全排序; LEFT JOIN 双方档案取昵称/Steam 名
   const { results } = await env.DB.prepare(
     `SELECT s.match_key, s.invite_code, s.seed, s.winner_steam_id, s.loser_steam_id,
             s.winner_delta, s.loser_delta, s.win_elo_before, s.win_elo_after,
@@ -19,13 +19,20 @@ export async function handleHistory(url, env) {
             s.winner_progress, s.loser_progress, s.verify_method, s.is_void, s.settled_at,
             wp.nickname AS winner_nickname, wp.player_name AS winner_name,
             lp.nickname AS loser_nickname, lp.player_name AS loser_name
-     FROM settled_matches s
+     FROM (
+       SELECT * FROM (
+         SELECT * FROM settled_matches WHERE winner_steam_id = ? ORDER BY settled_at DESC LIMIT ?
+       )
+       UNION ALL
+       SELECT * FROM (
+         SELECT * FROM settled_matches WHERE loser_steam_id = ? ORDER BY settled_at DESC LIMIT ?
+       )
+     ) s
      LEFT JOIN players wp ON wp.steam_id = s.winner_steam_id
      LEFT JOIN players lp ON lp.steam_id = s.loser_steam_id
-     WHERE s.winner_steam_id = ? OR s.loser_steam_id = ?
      ORDER BY s.settled_at DESC LIMIT ?`,
   )
-    .bind(steamId, steamId, limit)
+    .bind(steamId, limit, steamId, limit, limit)
     .all();
 
   const history = (results || []).map(function (r) {

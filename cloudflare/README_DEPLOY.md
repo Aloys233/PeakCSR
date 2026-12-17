@@ -37,6 +37,32 @@ compatibility_date = "2025-01-01"
 binding = "DB"
 database_name = "peakcsr-db"
 database_id = "把第一步建库拿到的 ID 填这里"
+
+# 每 5 分钟落一次在线人数趋势快照 (/api/presence/trend)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# 可选: Workers 原生限流绑定 (未配置时自动回落到 isolate 内存桶)
+# [[ratelimits]]
+# name = "REPORT_LIMITER"
+# namespace_id = "1001"
+# simple = { limit = 20, period = 60 }
+# [[ratelimits]]
+# name = "PROFILE_LIMITER"
+# namespace_id = "1002"
+# simple = { limit = 15, period = 60 }
+# [[ratelimits]]
+# name = "PBS_LIMITER"
+# namespace_id = "1003"
+# simple = { limit = 30, period = 60 }
+# [[ratelimits]]
+# name = "ADMIN_LIMITER"
+# namespace_id = "1004"
+# simple = { limit = 5, period = 60 }
+# [[ratelimits]]
+# name = "PRESENCE_LIMITER"
+# namespace_id = "1005"
+# simple = { limit = 60, period = 60 }
 ```
 
 ```powershell
@@ -102,6 +128,11 @@ npx wrangler deploy src/index.js   # 显式入口, 不依赖 wrangler.toml 也�
 ```sql
 DROP TABLE IF EXISTS settled_matches;
 DROP TABLE IF EXISTS match_reports;
+DROP TABLE IF EXISTS match_splits;
+DROP TABLE IF EXISTS match_integrity;
+DROP TABLE IF EXISTS player_pbs;
+DROP TABLE IF EXISTS presence;
+DROP TABLE IF EXISTS presence_snapshots;
 DROP TABLE IF EXISTS players;
 DROP TABLE IF EXISTS admin_audit;
 ```
@@ -139,11 +170,13 @@ DROP TABLE IF EXISTS admin_audit;
 | --- | --- | --- |
 | `/api/leaderboard` | `limit`(1~100, 默认20)、`offset`(默认0) | 天梯榜，响应含 `total` 供分页；每行带结构化 `tier` |
 | `/api/profile` | `steamId` | 玩家档案，含 `rank` 与 `tier` |
-| `/api/history` | `steamId`、`limit`(≤50) | 个人战绩 |
+| `/api/history` | `steamId`、`limit`(1~500, 默认100) | 个人战绩 |
 | `/api/pbs` | `steamId` | 个人最佳成绩 |
 | `/api/matches/recent` | `limit`(1~50, 默认20) | 全服公开战报流（已过滤作废局） |
 | `/api/stats` | 无 | 全服概览：玩家数 / 总局数 / 近24h对局 / 平均ELO |
 | `/api/search` | `q`(2~32 字符) | 按昵称或 Steam 名模糊搜索玩家 |
+| `/api/presence/summary` | 无 | 全服实时在线聚合人数 |
+| `/api/presence/trend` | `hours`(1~72, 默认24) | 5 分钟粒度在线人数趋势 |
 | `/api/version` | 无 | 模组版本公告：`latest` / `minSupported` / `protocolVersion` |
 | `/api/endpoints` | 无 | 模组接入点下发：`relays` / `primary` / `fallback`，客户端靠它换通道而无需发新版 |
 

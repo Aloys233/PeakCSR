@@ -42,6 +42,7 @@ const BINDINGS = {
   profile: "PROFILE_LIMITER",
   pbs: "PBS_LIMITER",
   admin: "ADMIN_LIMITER",
+  presence: "PRESENCE_LIMITER",
 };
 
 // 内存上界: 防止大量伪造 IP 把 Map 撑爆
@@ -50,7 +51,7 @@ const MAX_KEYS = 5000;
 const _buckets = new Map();
 
 function limitFor(bucket) {
-  return POLICIES[bucket] || POLICIES.read;
+  return POLICIES[bucket] || SUBJECT_POLICIES[bucket] || POLICIES.read;
 }
 
 // 读端点的双桶检查: IP 桶宽松 (挡住真正的洪水), 主体桶严格 (挡住单人连点)

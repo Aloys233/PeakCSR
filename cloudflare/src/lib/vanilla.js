@@ -5,10 +5,20 @@
 // 部署时用 wrangler secret put UPSTREAM_API_KEY 注入
 const UPSTREAM_API = "https://followme-peak.ddns.net";
 
-// 上游房态快照的短暂缓存: 同一房间在同一轮上报里会被双方各查一次,
-// 缓存 15 秒能把这类重复请求减半, 又不会让状态过旧到影响判定
-const CACHE_TTL_MS = 15000;
+// 上游房态快照的短暂缓存:
+//   - 终局状态 (finished/ended/completed): 缓存 15 秒, 双方上报各查一次可合并
+//   - 非终局状态 (lobby/in_progress 等): 只缓存 2 秒, 防止冻住客户端 3s/10s/25s 的阶梯重试
+const TERMINAL_CACHE_TTL_MS = 15000;
+const TRANSIENT_CACHE_TTL_MS = 2000;
+const TERMINAL_STATUSES = new Set(["finished", "ended", "completed", "cancelled", "closed"]);
 const _cache = new Map();
+
+function cacheTtlForRace(race) {
+  const status = String((race && race.status) || "")
+    .trim()
+    .toLowerCase();
+  return TERMINAL_STATUSES.has(status) ? TERMINAL_CACHE_TTL_MS : TRANSIENT_CACHE_TTL_MS;
+}
 
 // 每类诊断只打一次, 避免高并发时把 tail 刷满
 const _warned = new Set();
@@ -19,11 +29,12 @@ function warnOnce(tag, message) {
 }
 
 // 返回 { data, reason }: reason 用于把失败原因透传到客户端日志
-async function fetchRaceState(env, inviteCode) {
+// 导出给 handlers/report.js 在单次请求内复用, 避免上游超时时重复串行等待 3 次
+export async function fetchRaceState(env, inviteCode) {
   const key = String(inviteCode || "").toUpperCase();
   const now = Date.now();
   const hit = _cache.get(key);
-  if (hit && now - hit.at < CACHE_TTL_MS) return { data: hit.data, reason: null };
+  if (hit && now - hit.at < hit.ttl) return { data: hit.data, reason: null };
 
   const upstreamKey = env && env.UPSTREAM_API_KEY;
   if (!upstreamKey) {
@@ -49,7 +60,7 @@ async function fetchRaceState(env, inviteCode) {
     if (!data || !data.race) return { data: null, reason: "upstream-no-race" };
 
     // 只缓存成功响应: 失败必须让下一次调用真的重试, 不能被缓存放大成"永远查不到"
-    _cache.set(key, { at: now, data });
+    _cache.set(key, { at: now, ttl: cacheTtlForRace(data.race), data });
     if (_cache.size > 200) {
       // 极简淘汰: 上限内够用, 不值得为此引入 LRU
       const oldest = _cache.keys().next();
@@ -95,26 +106,96 @@ function toBool(v) {
   return false;
 }
 
-// PCSR 房间身份的云端判定
+// PCSR 房间身份的云端判定 (严格对齐 src/Core/Rules/RoomMagicCodec.cs)
+//   offset 0..29  = 计分排位房 (rated = true)
+//   offset 30..59 = 非计分房   (rated = false, 绝不能计入天梯 ELO)
+//   合法组合:
+//     format 0 (全山标准)   : ascent -1..0
+//     format 1 (高难天阶)   : ascent  1..8
+//     format 2 (单群系冲刺) : ascent -1..8
 const PCSR_MAGIC_BASE = 90000;
+const PCSR_RATED_SPAN = 30;
 const PCSR_MAGIC_SPAN = 60;
 
-export function isPcsrMagicAutoEndMs(v) {
+export function parsePcsrMagicAutoEndMs(v) {
   const n = Number(v);
-  if (!Number.isFinite(n)) return false;
-  return n >= PCSR_MAGIC_BASE && n < PCSR_MAGIC_BASE + PCSR_MAGIC_SPAN;
+  if (!Number.isInteger(n)) return null;
+  const offset = n - PCSR_MAGIC_BASE;
+  if (offset < 0 || offset >= PCSR_MAGIC_SPAN) return null;
+
+  const rated = offset < PCSR_RATED_SPAN;
+  const eff = rated ? offset : offset - PCSR_RATED_SPAN;
+  const format = Math.floor(eff / 10);
+  const ascent = (eff % 10) - 1;
+  if (format < 0 || format > 2) return null;
+
+  const inRange =
+    format === 0 ? ascent >= -1 && ascent <= 0 : format === 1 ? ascent >= 1 && ascent <= 8 : ascent >= -1 && ascent <= 8;
+  if (!inRange) return null;
+
+  return { rated, format, ascent };
 }
 
-// 三态语义与 checkRaceRulesOnly 一致:
+// 排位结算只认结构自洽且 rated=true 的 PCSR 魔数 (90000..90029 内合法组合)
+export function isPcsrMagicAutoEndMs(v) {
+  const parsed = parsePcsrMagicAutoEndMs(v);
+  return !!(parsed && parsed.rated);
+}
+
+// 基于已拉取的上游快照做房间身份判定 (同步, 无额外网络 IO)
+// 三态语义:
 //   available=false     上游不可达 -> 调用方必须放行
-//   available && !pcsr  -> 确定不是 PCSR 房, 该局不能计入排位
-export async function checkPcsrRoomIdentity(env, inviteCode) {
-  const state = await fetchRaceState(env, inviteCode);
+//   available && !pcsr  -> 确定不是 PCSR 计分房 (含原版房、非法魔数与非计分私密房), 该局不能计入排位
+export function checkPcsrRoomIdentityFromState(state) {
   if (!state || !state.data || !state.data.race) {
-    return { available: false, isPcsr: false, reason: (state && state.reason) || "upstream-unavailable" };
+    return {
+      available: false,
+      isPcsr: false,
+      rated: false,
+      format: null,
+      ascent: null,
+      reason: (state && state.reason) || "upstream-unavailable",
+    };
   }
   const autoEndMs = state.data.race.autoEndMs;
-  return { available: true, isPcsr: isPcsrMagicAutoEndMs(autoEndMs), reason: "", autoEndMs };
+  const parsed = parsePcsrMagicAutoEndMs(autoEndMs);
+  if (!parsed) {
+    return { available: true, isPcsr: false, rated: false, format: null, ascent: null, reason: "not_pcsr_room", autoEndMs };
+  }
+  if (!parsed.rated) {
+    return {
+      available: true,
+      isPcsr: false,
+      rated: false,
+      format: parsed.format,
+      ascent: parsed.ascent,
+      reason: "unrated_pcsr_room",
+      autoEndMs,
+    };
+  }
+  return {
+    available: true,
+    isPcsr: true,
+    rated: true,
+    format: parsed.format,
+    ascent: parsed.ascent,
+    reason: "",
+    autoEndMs,
+  };
+}
+
+export async function checkPcsrRoomIdentity(env, inviteCode) {
+  const state = await fetchRaceState(env, inviteCode);
+  return checkPcsrRoomIdentityFromState(state);
+}
+
+// 基于已拉取的上游快照做规则闸检查 (同步, 无额外网络 IO)
+export function checkRaceRulesFromState(state) {
+  if (!state || !state.data || !state.data.race) {
+    return { available: false, dirty: false, reason: (state && state.reason) || "upstream-unavailable" };
+  }
+  const rules = inspectRaceRules(state.data.race);
+  return { available: true, dirty: rules.dirty, reason: rules.reason };
 }
 
 // 独立的规则闸: 只问"这个房间的规则是不是原版", 与胜负无关
@@ -124,15 +205,10 @@ export async function checkPcsrRoomIdentity(env, inviteCode) {
 //   available && dirty -> 确定非原版, 强制按作废落库
 export async function checkRaceRulesOnly(env, inviteCode) {
   const state = await fetchRaceState(env, inviteCode);
-  if (!state || !state.data || !state.data.race) {
-    return { available: false, dirty: false, reason: (state && state.reason) || "upstream-unavailable" };
-  }
-  const rules = inspectRaceRules(state.data.race);
-  return { available: true, dirty: rules.dirty, reason: rules.reason };
+  return checkRaceRulesFromState(state);
 }
 
-export async function verifyWithVanillaRaceServer(env, inviteCode, playerA, playerB, expectedSeed) {
-  const state = await fetchRaceState(env, inviteCode);
+export function verifyWithVanillaRaceState(state, inviteCode, playerA, playerB, expectedSeed) {
   if (!state || !state.data) {
     return {
       verified: false,
@@ -170,11 +246,11 @@ export async function verifyWithVanillaRaceServer(env, inviteCode, playerA, play
   // 带 removed 标记的参与者 = 已离开赛事, 不是竞技结果
   if (pA.removed) return { verified: false, reason: "reporter-removed" };
 
-  // 情况1：一方真实登顶完赛且 Rank === 1 (唯一可判胜负的强证据)
-  if (pB && pA.state === "finished" && pA.rank === 1 && pB.state !== "finished") {
+  // 情况1：一方真实登顶完赛且 Rank === 1 (覆盖另一方未完赛或另一方完赛但 Rank > 1)
+  if (pB && pA.state === "finished" && Number(pA.rank) === 1 && (pB.state !== "finished" || Number(pB.rank) > 1)) {
     return { verified: true, winnerSteamId: playerA };
   }
-  if (pB && pB.state === "finished" && pB.rank === 1 && pA.state !== "finished") {
+  if (pB && pB.state === "finished" && Number(pB.rank) === 1 && (pA.state !== "finished" || Number(pA.rank) > 1)) {
     return { verified: true, winnerSteamId: playerB };
   }
 
@@ -213,4 +289,9 @@ export async function verifyWithVanillaRaceServer(env, inviteCode, playerA, play
     verified: false,
     reason: `no-rule-matched(A=${pA.state},B=${pB ? pB.state : "absent"},status=${race.status})`,
   };
+}
+
+export async function verifyWithVanillaRaceServer(env, inviteCode, playerA, playerB, expectedSeed) {
+  const state = await fetchRaceState(env, inviteCode);
+  return verifyWithVanillaRaceState(state, inviteCode, playerA, playerB, expectedSeed);
 }

@@ -1,4 +1,5 @@
 import { api } from "./core/api.js";
+import { mountThemeToggle } from "./core/theme.js";
 import { parseRoute, startRouter } from "./core/router.js";
 import { emptyState, esc, icon } from "./core/dom.js";
 import { delta, fullTime, integer, winRate } from "./core/format.js";
@@ -246,4 +247,5 @@ window.addEventListener("hashchange", () => {
   if (hasNavigated) app.focus({ preventScroll: true });
   hasNavigated = true;
 });
+mountThemeToggle(document.getElementById("theme-toggle"));
 startRouter(route);

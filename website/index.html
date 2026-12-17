@@ -4,6 +4,19 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#040817">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("pcsr-theme");
+        var theme = saved === "light" || saved === "dark"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.dataset.theme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", theme === "light" ? "#f2f5fa" : "#040817");
+      } catch (e) {}
+    })();
+  </script>
   <meta name="description" content="PeakCSR：PEAK 1v1 实时排位天梯。查看冲线榜、最近对局、玩家战绩与 ELO 曲线。">
   <title>PeakCSR 天梯｜PEAK 1v1 实时排位</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23131828'/%3E%3Ccircle cx='46' cy='18' r='8' fill='%23ff7a0f'/%3E%3Cpath d='M7 51 25 20l12 18 7-10 13 23Z' fill='%23eef0f6'/%3E%3Cpath d='m19 30 6-10 6 9-6-3Z' fill='%23ff9a45'/%3E%3C/svg%3E">
@@ -31,6 +44,16 @@
         <a href="#/presence" data-route="presence">在线</a>
         <a href="#/players" data-route="players">玩家</a>
       </nav>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换到浅色模式" aria-pressed="false" title="切换深浅主题">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"/>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11Z"/>
+        </svg>
+        <span class="theme-toggle-label">浅色</span>
+      </button>
     </div>
   </header>
 

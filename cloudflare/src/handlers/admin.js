@@ -2,19 +2,10 @@
 // 需要请求头 X-Admin-Token 与 env.ADMIN_TOKEN 一致
 import { jsonResp, matchKey } from "../lib/http.js";
 import { constantTimeEqual } from "../lib/crypto.js";
-import { modeColumns, modeRollbackColumns, isPlaceholderName } from "../db/players.js";
-import { sanitizeNickname } from "../domain/nickname.js";
+import { modeRollbackColumns, isPlaceholderName } from "../db/players.js";
+import { sanitizeNickname, sanitizePlayerName } from "../domain/nickname.js";
 import { settleEloOnDb } from "../db/settlement.js";
-import {
-  getModeMultiplier,
-  getMinWinDelta,
-  getMinLoseDelta,
-  scaleMinLoseDelta,
-  computeProgressModifier,
-  evaluateAntiBoostWeight,
-  RULES,
-} from "../domain/rating.js";
-import { checkPcsrRoomIdentity } from "../lib/vanilla.js";
+import { calculateSettlementOutcome, evaluateAntiBoostWeight } from "../domain/rating.js";
 import rules from "../../../shared/rating-rules.json";
 
 // 与 handlers/pbs.js 保持一致的 PB 物理下限, 避免两处漂移
@@ -22,9 +13,13 @@ const MIN_ALLPEAK_MS = 5 * 60 * 1000;
 const MIN_ASCENT_MS = 5 * 60 * 1000;
 const MIN_TIME_MS = 60 * 1000;
 
-// 回滚时的分数下限直接取规则值, 避免在多处硬编码
+// 回滚时的分数上下限直接取规则值, 避免在多处硬编码
 function rulesFloor() {
   return Number(rules.elo.clampMin) || 100;
+}
+
+function rulesCeiling() {
+  return Number(rules.elo.clampMax) || 5000;
 }
 
 // format -> 分赛制列后缀, 与 db/players.js 的 MODE_TABLE 保持一致
@@ -95,53 +90,7 @@ export async function handleAdmin(request, body, env) {
     if (!w || !l) return jsonResp({ ok: false, error: "Player profile missing" }, 404);
 
     const weights = await evaluateAntiBoostWeight(env.DB, winnerId, loserId, w.elo, l.elo);
-    const winWeight = weights.winnerWeight;
-    const loseWeight = weights.loserWeight;
-
-    const mult = getModeMultiplier(format, ascent, route);
-    const winExpected = 1.0 / (1.0 + Math.pow(10.0, (l.elo - w.elo) / RULES.elo.scaleDenominator));
-    const loseExpected = 1.0 - winExpected;
-
-    const winTotal = (w.wins || 0) + (w.losses || 0) + (w.draws || 0);
-    const loseTotal = (l.wins || 0) + (l.losses || 0) + (l.draws || 0);
-    const winK =
-      winTotal < RULES.placementMatches
-        ? RULES.kFactors.placement
-        : w.elo >= RULES.highEloFloor.threshold
-          ? RULES.kFactors.highElo
-          : RULES.kFactors.regular;
-    const loseK =
-      loseTotal < RULES.placementMatches
-        ? RULES.kFactors.placement
-        : l.elo >= RULES.highEloFloor.threshold
-          ? RULES.kFactors.highElo
-          : RULES.kFactors.regular;
-    const winIsPlacement = winTotal < RULES.placementMatches;
-    const loseIsPlacement = loseTotal < RULES.placementMatches;
-
-    const winMin = getMinWinDelta(format, ascent, w.elo);
-    const looseMin = scaleMinLoseDelta(getMinLoseDelta(format), loseWeight);
-
-    let winBase = Math.round(winK * (1.0 - winExpected) * (winWeight * mult));
-    let loseBase = Math.round(loseK * (0.0 - loseExpected) * (loseWeight * mult));
-    if (winWeight > 0.01) winBase = Math.max(winMin, winBase);
-    if (loseWeight > 0.01 && loseBase > -1) loseBase = -1;
-
-    const winBonus =
-      winWeight > 0.01 ? computeProgressModifier(1.0, winProg, loseProg, format, ascent, winIsPlacement, winWeight) : 0;
-    const loseBonus =
-      loseWeight > 0.01
-        ? computeProgressModifier(0.0, loseProg, winProg, format, ascent, loseIsPlacement, loseWeight)
-        : 0;
-
-    let winDelta = winBase + winBonus;
-    let loseDelta = loseBase + loseBonus;
-    if (winWeight > 0.01) winDelta = Math.max(winMin, winDelta);
-    if (loseWeight > 0.01) loseDelta = Math.min(-looseMin, loseDelta);
-
-    const clamp = (v) => Math.max(RULES.elo.clampMin, Math.min(RULES.elo.clampMax, v));
-    const newWinElo = clamp(w.elo + winDelta);
-    const newLoseElo = clamp(l.elo + loseDelta);
+    const outcome = calculateSettlementOutcome(w, l, format, ascent, route, winProg, loseProg, weights);
 
     return jsonResp(
       {
@@ -151,30 +100,30 @@ export async function handleAdmin(request, body, env) {
           steamId: winnerId,
           name: w.player_name,
           eloBefore: w.elo,
-          eloAfter: newWinElo,
-          delta: newWinElo - w.elo,
-          base: winBase,
-          bonus: winBonus,
-          minWin: winMin,
-          antiBoostWeight: winWeight,
-          k: winK,
-          placement: winIsPlacement,
+          eloAfter: outcome.newWinElo,
+          delta: outcome.winAppliedDelta,
+          base: outcome.winBase,
+          bonus: outcome.winBonus,
+          minWin: outcome.winMin,
+          antiBoostWeight: outcome.winWeight,
+          k: outcome.winK,
+          placement: outcome.winIsPlacement,
         },
         loser: {
           steamId: loserId,
           name: l.player_name,
           eloBefore: l.elo,
-          eloAfter: newLoseElo,
-          delta: newLoseElo - l.elo,
-          base: loseBase,
-          bonus: loseBonus,
-          minLose: looseMin,
-          antiBoostWeight: loseWeight,
-          k: loseK,
-          placement: loseIsPlacement,
+          eloAfter: outcome.newLoseElo,
+          delta: outcome.loseAppliedDelta,
+          base: outcome.loseBase,
+          bonus: outcome.loseBonus,
+          minLose: outcome.loseMin,
+          antiBoostWeight: outcome.loseWeight,
+          k: outcome.loseK,
+          placement: outcome.loseIsPlacement,
         },
-        modeMultiplier: mult,
-        inputs: { format, ascent, winnerProgress: winProg, loserProgress: loseProg },
+        modeMultiplier: outcome.mult,
+        inputs: { format, ascent, route, winnerProgress: winProg, loserProgress: loseProg },
       },
       200,
     );
@@ -469,9 +418,7 @@ export async function handleAdmin(request, body, env) {
   // 直接修正 player_name: 占位名污染的唯一确定性修复手段
   if (action === "set-player-name") {
     const steamId = String(body.steamId || "").trim();
-    const name = String(body.name || "")
-      .trim()
-      .slice(0, 32);
+    const name = sanitizePlayerName(body.name, "");
     if (!steamId || !name) {
       return jsonResp({ ok: false, error: "Missing steamId or name" }, 400);
     }
@@ -695,38 +642,84 @@ export async function handleAdmin(request, body, env) {
       return jsonResp({ ok: false, error: "This match was not created by restore" }, 409);
     }
 
+    // 撤销前先确认双方 ELO 仍停留在 restore 后的结果上, 防止玩家已打新局却把历史行直接删掉导致账实不符
+    const [wCur, lCur] = await Promise.all([
+      env.DB.prepare("SELECT elo FROM players WHERE steam_id = ?").bind(row.winner_steam_id).first(),
+      env.DB.prepare("SELECT elo FROM players WHERE steam_id = ?").bind(row.loser_steam_id).first(),
+    ]);
+    const winBefore = Number(row.win_elo_before) || 0;
+    const winAfter = Number(row.win_elo_after) || 0;
+    const loseBefore = Number(row.lose_elo_before) || 0;
+    const loseAfter = Number(row.lose_elo_after) || 0;
+    if (!wCur || !lCur || Number(wCur.elo) !== winAfter || Number(lCur.elo) !== loseAfter) {
+      return jsonResp(
+        {
+          ok: false,
+          error: "Player ELO has changed since restore; cannot safely unrestore",
+          expected: { winnerElo: winAfter, loserElo: loseAfter },
+          actual: { winnerElo: wCur ? wCur.elo : null, loserElo: lCur ? lCur.elo : null },
+        },
+        409,
+      );
+    }
+
     const suffix = modeSuffixOf(row.format);
     const winMode = "wins_" + suffix;
     const loseMode = "losses_" + suffix;
     const gameMode = "games_" + suffix;
 
+    const winStreakSnap =
+      row.win_streak_before === null || row.win_streak_before === undefined ? null : Number(row.win_streak_before);
+    const loseStreakSnap =
+      row.lose_streak_before === null || row.lose_streak_before === undefined ? null : Number(row.lose_streak_before);
+    const winBestSnap =
+      row.win_best_streak_before === null || row.win_best_streak_before === undefined
+        ? null
+        : Number(row.win_best_streak_before);
+    const postWinStreak = winStreakSnap === null ? null : winStreakSnap >= 0 ? winStreakSnap + 1 : 1;
+
+    const winStreakExpr = winStreakSnap === null ? "CASE WHEN streak > 0 THEN streak - 1 ELSE 0 END" : "?";
+    const winBestExpr =
+      winBestSnap !== null && postWinStreak !== null
+        ? "CASE WHEN best_streak = ? AND ? < best_streak THEN ? ELSE best_streak END"
+        : "best_streak";
+    const loseStreakExpr = loseStreakSnap === null ? "CASE WHEN streak < 0 THEN streak + 1 ELSE 0 END" : "?";
+
+    const winArgs = [winBefore, winAfter, Math.max(rulesFloor(), winBefore)];
+    if (winStreakSnap !== null) winArgs.push(winStreakSnap);
+    if (winBestSnap !== null && postWinStreak !== null) {
+      const safeBest = Math.max(0, winBestSnap);
+      winArgs.push(postWinStreak, safeBest, safeBest);
+    }
+    winArgs.push(now, row.winner_steam_id, winAfter);
+
+    const loseArgs = [loseBefore];
+    if (loseStreakSnap !== null) loseArgs.push(loseStreakSnap);
+    loseArgs.push(now, row.loser_steam_id, loseAfter);
+
     await env.DB.batch([
       env.DB.prepare(
         `UPDATE players SET
-           elo = ?, peak_elo = MIN(peak_elo, ?),
+           elo = ?,
+           peak_elo = CASE WHEN peak_elo = ? THEN ? ELSE peak_elo END,
            wins = MAX(0, wins - 1),
-           streak = CASE WHEN streak > 0 THEN streak - 1 ELSE 0 END,
+           streak = ${winStreakExpr},
+           best_streak = ${winBestExpr},
            ${winMode} = MAX(0, ${winMode} - 1),
            ${gameMode} = MAX(0, ${gameMode} - 1),
            updated_at = ?
          WHERE steam_id = ? AND elo = ?`,
-      ).bind(
-        Number(row.win_elo_before) || 0,
-        Number(row.win_elo_before) || 0,
-        now,
-        row.winner_steam_id,
-        Number(row.win_elo_after) || 0,
-      ),
+      ).bind(...winArgs),
       env.DB.prepare(
         `UPDATE players SET
            elo = ?,
            losses = MAX(0, losses - 1),
-           streak = CASE WHEN streak < 0 THEN streak + 1 ELSE 0 END,
+           streak = ${loseStreakExpr},
            ${loseMode} = MAX(0, ${loseMode} - 1),
            ${gameMode} = MAX(0, ${gameMode} - 1),
            updated_at = ?
          WHERE steam_id = ? AND elo = ?`,
-      ).bind(Number(row.lose_elo_before) || 0, now, row.loser_steam_id, Number(row.lose_elo_after) || 0),
+      ).bind(...loseArgs),
       env.DB.prepare("DELETE FROM settled_matches WHERE match_key = ?").bind(key),
       env.DB.prepare("DELETE FROM match_splits WHERE match_key = ?").bind(key),
     ]);
@@ -735,14 +728,14 @@ export async function handleAdmin(request, body, env) {
     return jsonResp({ ok: true, status: "unrestored", matchKey: key }, 200);
   }
 
-  // 批量清理脏局: 只清新版闸门判定的 not_pcsr_room
+  // 批量清理脏局: 清理新版闸门判定的非排位房 (not_pcsr_room / unrated_pcsr_room)
   if (action === "purge-non-pcsr") {
     const dryRun = body.dryRun !== false;
     const limit = Math.min(500, Math.max(1, parseInt(body.limit || "200", 10)));
 
     const q = await env.DB.prepare(
       `SELECT * FROM settled_matches
-       WHERE is_void = 0 AND verify_method = 'not_pcsr_room'
+       WHERE is_void = 0 AND verify_method IN ('not_pcsr_room', 'unrated_pcsr_room')
        ORDER BY settled_at DESC LIMIT ?`,
     )
       .bind(limit)
@@ -773,6 +766,7 @@ export async function handleAdmin(request, body, env) {
         env.DB.prepare("DELETE FROM settled_matches"),
         env.DB.prepare("DELETE FROM match_reports"),
         env.DB.prepare("DELETE FROM match_splits"),
+        env.DB.prepare("DELETE FROM match_integrity"),
         env.DB.prepare("DELETE FROM player_pbs"),
         env.DB.prepare("DELETE FROM players"),
       ]);
@@ -782,9 +776,10 @@ export async function handleAdmin(request, body, env) {
         env.DB.prepare("DELETE FROM settled_matches"),
         env.DB.prepare("DELETE FROM match_reports"),
         env.DB.prepare("DELETE FROM match_splits"),
+        env.DB.prepare("DELETE FROM match_integrity"),
         env.DB.prepare("DELETE FROM player_pbs"),
         env.DB.prepare(
-          `UPDATE players SET wins = 0, losses = 0, draws = 0, streak = 0,
+          `UPDATE players SET wins = 0, losses = 0, draws = 0, streak = 0, best_streak = 0,
             peak_elo = elo,
             wins_all_peak = 0, losses_all_peak = 0, wins_hardcore = 0, losses_hardcore = 0,
             wins_sprint = 0, losses_sprint = 0, games_all_peak = 0, games_hardcore = 0, games_sprint = 0,
@@ -908,10 +903,27 @@ function voidOneMatch(env, row, now) {
     row.win_best_streak_before === null || row.win_best_streak_before === undefined
       ? null
       : Number(row.win_best_streak_before);
+  const postWinStreak = winStreakSnap === null ? null : winStreakSnap >= 0 ? winStreakSnap + 1 : 1;
 
-  const winStreakExpr = winStreakSnap === null ? "CASE WHEN streak > 0 THEN streak - 1 ELSE 0 END" : "?";
-  const winBestExpr = winBestSnap === null ? "best_streak" : "MAX(?, best_streak)";
-  const loseStreakExpr = loseStreakSnap === null ? "CASE WHEN streak < 0 THEN streak + 1 ELSE 0 END" : "?";
+  // 连胜只在档案仍停留在本次结算结果 (elo = *_elo_after) 时才回退,
+  // 避免作废早期历史局时把玩家后续打出来的连胜冲毁
+  const winStreakExpr =
+    winStreakSnap === null
+      ? "CASE WHEN ? > 0 AND elo = ? THEN (CASE WHEN streak > 0 THEN streak - 1 ELSE 0 END) ELSE streak END"
+      : "CASE WHEN ? > 0 AND elo = ? THEN ? ELSE streak END";
+  // 历史最长连胜只在"当前 best_streak 恰好等于本局创下的新纪录"时才回退到赛前快照,
+  // 后续若又创下更高纪录则保留不变
+  const winBestExpr =
+    winBestSnap !== null && postWinStreak !== null
+      ? "CASE WHEN best_streak = ? AND ? < best_streak THEN ? ELSE best_streak END"
+      : "best_streak";
+  const loseStreakExpr =
+    loseStreakSnap === null
+      ? "CASE WHEN ? > 0 AND elo = ? THEN (CASE WHEN streak < 0 THEN streak + 1 ELSE 0 END) ELSE streak END"
+      : "CASE WHEN ? > 0 AND elo = ? THEN ? ELSE streak END";
+
+  const floor = rulesFloor();
+  const ceil = rulesCeiling();
 
   const winArgs = [
     winAfter,
@@ -920,11 +932,15 @@ function voidOneMatch(env, row, now) {
     Number(row.winner_delta) || 0,
     winAfter,
     winAfter,
-    winBefore,
-    winBefore,
+    Math.max(floor, winBefore),
+    winAfter,
+    winAfter,
   ];
   if (winStreakSnap !== null) winArgs.push(winStreakSnap);
-  if (winBestSnap !== null) winArgs.push(Math.max(0, winBestSnap));
+  if (winBestSnap !== null && postWinStreak !== null) {
+    const safeBest = Math.max(0, winBestSnap);
+    winArgs.push(postWinStreak, safeBest, safeBest);
+  }
   winArgs.push(now, row.winner_steam_id, key);
 
   const loseArgs = [
@@ -934,8 +950,9 @@ function voidOneMatch(env, row, now) {
     Number(row.loser_delta) || 0,
     loseAfter,
     loseAfter,
-    loseBefore,
-    loseBefore,
+    Math.max(floor, loseBefore),
+    loseAfter,
+    loseAfter,
   ];
   if (loseStreakSnap !== null) loseArgs.push(loseStreakSnap);
   loseArgs.push(now, row.loser_steam_id, key);
@@ -943,8 +960,8 @@ function voidOneMatch(env, row, now) {
   return env.DB.batch([
     env.DB.prepare(
       `UPDATE players SET
-        elo = CASE WHEN ? > 0 AND elo = ? THEN ? ELSE MAX(${rulesFloor()}, elo - ?) END,
-        peak_elo = CASE WHEN ? > 0 AND peak_elo = ? THEN MAX(?, ?) ELSE peak_elo END,
+        elo = CASE WHEN ? > 0 AND elo = ? THEN ? ELSE MIN(${ceil}, MAX(${floor}, elo - ?)) END,
+        peak_elo = CASE WHEN ? > 0 AND peak_elo = ? THEN ? ELSE peak_elo END,
         wins = MAX(0, wins - 1),
         streak = ${winStreakExpr},
         best_streak = ${winBestExpr},
@@ -952,8 +969,8 @@ function voidOneMatch(env, row, now) {
     ).bind(...winArgs),
     env.DB.prepare(
       `UPDATE players SET
-        elo = CASE WHEN ? > 0 AND elo = ? THEN ? ELSE MAX(${rulesFloor()}, elo - ?) END,
-        peak_elo = CASE WHEN ? > 0 AND peak_elo = ? THEN MAX(?, ?) ELSE peak_elo END,
+        elo = CASE WHEN ? > 0 AND elo = ? THEN ? ELSE MIN(${ceil}, MAX(${floor}, elo - ?)) END,
+        peak_elo = CASE WHEN ? > 0 AND peak_elo = ? THEN ? ELSE peak_elo END,
         losses = MAX(0, losses - 1),
         streak = ${loseStreakExpr},
         ${loseMode}, updated_at = ? WHERE steam_id = ? AND ${guardSql}`,

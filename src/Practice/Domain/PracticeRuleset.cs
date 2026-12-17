@@ -11,19 +11,24 @@ namespace PeakCSR.Practice
         public PcsrRuleFormat Format;
         public int Ascent;
         public int Route;
+        // 玩法维度: 练习模式同样应用纯体术限制, 方便单人测试
+        public PcsrPlaystyle Playstyle;
 
-        public static PracticeRuleset Create(PcsrRuleFormat format, int ascent, int route)
+        public static PracticeRuleset Create(PcsrRuleFormat format, int ascent, int route,
+            PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             PracticeRuleset r = new PracticeRuleset();
             r.Format = format;
             r.Ascent = RoomMagicCodec.ClampAscent(ascent);
             r.Route = route < 0 ? 0 : route;
+            r.Playstyle = Playstyles.Clamp(playstyle);
             return r;
         }
 
         // 单群系冲刺必须带 1..N 的路线; 其余赛制一律全山 (route 0)
         // sprintRouteRoller: 由调用方注入随机源, 保证与真实建房时的取路逻辑同一口径
-        public static PracticeRuleset CreateFor(PcsrRuleFormat format, int ascent, Func<int> sprintRouteRoller)
+        public static PracticeRuleset CreateFor(PcsrRuleFormat format, int ascent, Func<int> sprintRouteRoller,
+            PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             int route = 0;
             if (format == PcsrRuleFormat.BiomeSprint && sprintRouteRoller != null)
@@ -31,12 +36,12 @@ namespace PeakCSR.Practice
                 route = sprintRouteRoller();
                 if (route < 1) route = 1;
             }
-            return Create(format, ascent, route);
+            return Create(format, ascent, route, playstyle);
         }
 
         public string DisplayName
         {
-            get { return MatchNaming.GetFormatDisplayName(Format, Ascent); }
+            get { return MatchCoordinator.GetFormatDisplayWithPlaystyle(Format, Ascent, Playstyle); }
         }
     }
 }

@@ -10,20 +10,29 @@ namespace PeakCSR.Practice
     public static class PracticeRunFlag
     {
         private static bool _active;
+        // 练习局玩法维度: 纯体术规则在练习中同样生效, 供补丁侧判定
+        private static PcsrPlaystyle _playstyle = PcsrPlaystyle.Standard;
 
         public static bool IsActive
         {
             get { return _active; }
         }
 
-        public static void Engage()
+        public static PcsrPlaystyle Playstyle
+        {
+            get { return _playstyle; }
+        }
+
+        public static void Engage(PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             _active = true;
+            _playstyle = Playstyles.Clamp(playstyle);
         }
 
         public static void Release()
         {
             _active = false;
+            _playstyle = PcsrPlaystyle.Standard;
         }
     }
 }

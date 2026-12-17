@@ -12,19 +12,29 @@ export function getAscentMultiplier(ascent) {
 // 单群系顶峰收尾路线
 export const SUMMIT_ROUTE_MIN = 4;
 
+// 玩法维度倍率: 纯体术 1.25x 只乘基础分权重, 与客户端 GetPlaystyleMultiplier 一致
+export function getPlaystyleMultiplier(playstyle) {
+  const table = rules.playstyleMultipliers || {};
+  if (Number(playstyle) === 1) return Number(table.pureBody) > 0 ? Number(table.pureBody) : 1.25;
+  return Number(table.standard) > 0 ? Number(table.standard) : 1.0;
+}
+
 // 与客户端 EloEngine.GetModeMultiplier 严格一致
 // route 省略 (=0) 表示全山, 不参与顶峰收尾加成
-export function getModeMultiplier(format, ascent, route) {
+// playstyle 省略 (=0) 表示标准玩法
+export function getModeMultiplier(format, ascent, route, playstyle = 0) {
   const ascentMult = getAscentMultiplier(ascent);
+  let mult = ascentMult;
   if (format === 2) {
     let factor = rules.biomeSprintFactor;
     const r = Number(route) || 0;
     if (r >= SUMMIT_ROUTE_MIN) {
       factor *= rules.biomeSprintSummitRouteFactor || 1.0;
     }
-    return Math.round(factor * ascentMult * 100) / 100;
+    mult = factor * ascentMult;
   }
-  return ascentMult;
+  mult *= getPlaystyleMultiplier(playstyle);
+  return Math.round(mult * 100) / 100;
 }
 
 // 与客户端 EloEngine.GetMinLoseDelta / ScaleMinLoseDelta 一致
@@ -59,6 +69,9 @@ export function getBaseKFactor(totalGames, currentElo) {
 
 // 与客户端 EloEngine.ComputeProgressModifier 严格一致:
 // antiBoostWeight 在取整前乘入 bonus, 权重 <= 0.01 时直接返回 0 (不施加补偿)
+// currentElo >= highEloFloor.threshold 时取消败方完成度减免, 仅保留进度差修正
+// 天阶 8 强制天底: 未进入过天底的一侧进度乘 nadirEntryProgress 压到主山轴,
+// 进入过天底保持 [0.83,1.0], 消除"主山 95%"与"天底 95%"同值的歧义
 export function computeProgressModifier(
   actualScore,
   selfProgress01,
@@ -67,15 +80,26 @@ export function computeProgressModifier(
   ascent,
   isPlacement,
   antiBoostWeight = 1.0,
+  currentElo = 0,
+  selfEnteredNadir = false,
+  oppEnteredNadir = false,
 ) {
   const weight = Number(antiBoostWeight);
   if (!isFinite(weight) || weight <= 0.01) return 0;
 
-  const myP = Math.max(0, Math.min(1, Number(selfProgress01) || 0));
-  const oppP = Math.max(0, Math.min(1, Number(oppProgress01) || 0));
+  const pc = rules.progressCompensation;
+  const nadirAscent = Number(pc.nadirRequiredAscent) > 0 ? Number(pc.nadirRequiredAscent) : 8;
+  const needsNadir = format !== 2 && Number(ascent) >= nadirAscent;
+  const nadirEntry = Number(pc.nadirEntryProgress) > 0 ? Number(pc.nadirEntryProgress) : 0.83;
+
+  let myP = Math.max(0, Math.min(1, Number(selfProgress01) || 0));
+  let oppP = Math.max(0, Math.min(1, Number(oppProgress01) || 0));
+  if (needsNadir) {
+    if (!selfEnteredNadir) myP *= nadirEntry;
+    if (!oppEnteredNadir) oppP *= nadirEntry;
+  }
   const diff = myP - oppP;
 
-  const pc = rules.progressCompensation;
   let scale = format === 2 ? pc.sprintScale : 1.0;
   if (ascent < 0) scale *= pc.tenderfootScale;
 
@@ -88,7 +112,8 @@ export function computeProgressModifier(
     const leadFactor = Math.max(0, Math.min(1, Math.max(0, diff) / leadCapDiff));
     bonus = leadFactor * leadMax;
   } else if (actualScore < 0.25) {
-    const completionReliefMax = isPlacement ? pc.completionRelief.placement : pc.completionRelief.regular;
+    const highElo = Number(currentElo) >= rules.highEloFloor.threshold;
+    const completionReliefMax = highElo ? 0 : isPlacement ? pc.completionRelief.placement : pc.completionRelief.regular;
     const completionFactor = Math.max(0, Math.min(1, (myP - pc.completionStart) / pc.completionSpan));
     const relief = completionFactor * completionReliefMax;
     const gapTerm = diff * (isPlacement ? pc.gapTerm.placement : pc.gapTerm.regular);
@@ -138,8 +163,8 @@ async function countRecentEncounters(db, selfId, opponentId, windowMinutes) {
 // ===== ELO 结算 (原 worker.js settleEloOnDb 核心计算抽离, 补齐 Anti-Boost) =====
 // 与客户端 EloEngine.ComputeDelta/ComputeProgressModifier 语义一致:
 //   weightFactor 只作用于基础分; antiBoostWeight <= 0.01 时不施加保底/上限
-export function computeSettlement(winPlayer, losePlayer, format, ascent, route) {
-  const mult = getModeMultiplier(format, ascent, route);
+export function computeSettlement(winPlayer, losePlayer, format, ascent, route, playstyle = 0) {
+  const mult = getModeMultiplier(format, ascent, route, playstyle);
   const winExpected = 1.0 / (1.0 + Math.pow(10.0, (losePlayer.elo - winPlayer.elo) / rules.elo.scaleDenominator));
   const loseExpected = 1.0 - winExpected;
 
@@ -173,8 +198,11 @@ export function calculateSettlementOutcome(
   winnerProgress,
   loserProgress,
   weights,
+  playstyle = 0,
+  winnerEnteredNadir = false,
+  loserEnteredNadir = false,
 ) {
-  const s = computeSettlement(winPlayer, losePlayer, format, ascent, route);
+  const s = computeSettlement(winPlayer, losePlayer, format, ascent, route, playstyle);
   const winWeight = weights.winnerWeight;
   const loseWeight = weights.loserWeight;
   const mult = s.mult;
@@ -189,11 +217,33 @@ export function calculateSettlementOutcome(
 
   const winBonus =
     winWeight > 0.01
-      ? computeProgressModifier(1.0, winnerProgress, loserProgress, format, ascent, s.winIsPlacement, winWeight)
+      ? computeProgressModifier(
+          1.0,
+          winnerProgress,
+          loserProgress,
+          format,
+          ascent,
+          s.winIsPlacement,
+          winWeight,
+          winPlayer.elo,
+          winnerEnteredNadir,
+          loserEnteredNadir,
+        )
       : 0;
   const loseBonus =
     loseWeight > 0.01
-      ? computeProgressModifier(0.0, loserProgress, winnerProgress, format, ascent, s.loseIsPlacement, loseWeight)
+      ? computeProgressModifier(
+          0.0,
+          loserProgress,
+          winnerProgress,
+          format,
+          ascent,
+          s.loseIsPlacement,
+          loseWeight,
+          losePlayer.elo,
+          loserEnteredNadir,
+          winnerEnteredNadir,
+        )
       : 0;
 
   let winDelta = winBase + winBonus;

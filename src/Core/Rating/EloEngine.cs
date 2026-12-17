@@ -42,26 +42,43 @@ namespace PeakCSR
         // 单群系"顶峰收尾"路线的最小路线号
         public const int SummitRouteMin = 4;
 
+        // 玩法维度倍率: 纯体术在基础分权重上乘 1.25x, 不动保底与进度补偿
+        public static double GetPlaystyleMultiplier(PcsrPlaystyle playstyle)
+        {
+            RatingRules.PlaystyleMultipliersSection section = R.PlaystyleMultipliers;
+            if (section == null) return 1.0;
+            if (playstyle == PcsrPlaystyle.PureBody) return section.PureBody > 0 ? section.PureBody : 1.25;
+            return section.Standard > 0 ? section.Standard : 1.0;
+        }
+
         // 计算模式与天阶难度 ELO 倍率：菜鸟新人(A-1)为 0.75x，全山顶峰(A0)为基准 1.00x，
-        // 天阶 1~8 递增，单群系冲刺乘 0.22x，其中顶峰收尾路线 (route >= 4) 再乘 1.80x
+        // 天阶 1~8 递增，单群系冲刺乘 0.22x，其中顶峰收尾路线 (route >= 4) 再乘 1.80x；
+        // 玩法维度在全部倍率之后统一乘 (纯体术 1.25x)，与 Worker 保持同口径
         //
         // route 省略时按全山 (0) 处理: 非单群系赛制不受 route 影响
         public static double GetModeMultiplier(PcsrRuleFormat format, int ascent)
         {
-            return GetModeMultiplier(format, ascent, 0);
+            return GetModeMultiplier(format, ascent, 0, PcsrPlaystyle.Standard);
         }
 
         public static double GetModeMultiplier(PcsrRuleFormat format, int ascent, int route)
         {
+            return GetModeMultiplier(format, ascent, route, PcsrPlaystyle.Standard);
+        }
+
+        public static double GetModeMultiplier(PcsrRuleFormat format, int ascent, int route, PcsrPlaystyle playstyle)
+        {
             double ascentMult = GetAscentMultiplier(ascent);
+            double mult = ascentMult;
             if (format == PcsrRuleFormat.BiomeSprint)
             {
                 double factor = R.BiomeSprintFactor;
                 if (route >= SummitRouteMin) factor *= R.BiomeSprintSummitRouteFactor;
-                // 与 Worker 的 Math.round(x*100)/100 同口径: .xx5 一律进位
-                return Math.Round(factor * ascentMult, 2, MidpointRounding.AwayFromZero);
+                mult = factor * ascentMult;
             }
-            return ascentMult;
+            mult *= GetPlaystyleMultiplier(playstyle);
+            // 与 Worker 的 Math.round(x*100)/100 同口径: .xx5 一律进位
+            return Math.Round(mult, 2, MidpointRounding.AwayFromZero);
         }
 
         // 获胜保底分: 全山/硬核 8 x 天阶倍率(四舍五入), 单群系 2 x 天阶倍率(向下取整)
@@ -125,6 +142,13 @@ namespace PeakCSR
         }
 
         // 计算攀爬完成度与高度差修正 (MCSR 理念：定级赛与常规赛根据爬升完成度与双方进度差给予补偿)
+        // 1650+ 分段取消败方"爬得越多扣得越少"的完成度减免, 只保留领先奖励与进度差修正
+        //
+        // 天阶 8 强制天底: 进度在天底入口会从约 99% 回落到 83% 再爬回 100%,
+        // 单看原始进度无法区分"主山 95%"与"天底 95%"。这里用"是否进入过天底"把两条轴拉直:
+        //   未进入天底 -> 主山进度 × nadirEntryProgress, 落在 [0, 0.83]
+        //   进入过天底 -> 原值保持 [0.83, 1.0]
+        // 两端在入口处连续, 且两个 95% 的语义不再混淆
         public static int ComputeProgressModifier(
             double actualScore,
             float selfProgress01,
@@ -132,15 +156,27 @@ namespace PeakCSR
             PcsrRuleFormat format,
             int ascent,
             bool isPlacement,
-            double antiBoostWeight)
+            double antiBoostWeight,
+            int currentElo,
+            bool selfEnteredNadir = false,
+            bool oppEnteredNadir = false)
         {
             if (antiBoostWeight <= 0.01) return 0;
 
+            RatingRules.ProgressCompensation pc = R.Progress;
+            int nadirAscent = pc.NadirRequiredAscent > 0 ? pc.NadirRequiredAscent : 8;
+            bool needsNadir = format != PcsrRuleFormat.BiomeSprint && ascent >= nadirAscent;
+            double nadirEntry = pc.NadirEntryProgress > 0.0 ? pc.NadirEntryProgress : 0.83;
+
             float myP = Clamp01(selfProgress01);
             float oppP = Clamp01(oppProgress01);
+            if (needsNadir)
+            {
+                if (!selfEnteredNadir) myP = (float)(myP * nadirEntry);
+                if (!oppEnteredNadir) oppP = (float)(oppP * nadirEntry);
+            }
             float diff = myP - oppP;
 
-            RatingRules.ProgressCompensation pc = R.Progress;
             double scale = format == PcsrRuleFormat.BiomeSprint ? pc.SprintScale : 1.0;
             if (ascent < 0) scale *= pc.TenderfootScale;
 
@@ -159,8 +195,10 @@ namespace PeakCSR
             else if (actualScore < 0.25)
             {
                 // 败方补偿：定级期重点看完成度！爬到 80%~100% 惜败与 5% 暴毙天差地别
-                // 1) 自身完成度减免：爬过 30% 后按完成度减免扣分，定级期最高可补回 +12 分，常规期最高 +6 分
-                double completionReliefMax = isPlacement ? pc.CompletionRelief.Placement : pc.CompletionRelief.Regular;
+                // 1) 自身完成度减免：1650+ 分段取消，避免高分段靠少扣分刷分
+                double completionReliefMax = currentElo >= R.HighFloor.Threshold
+                    ? 0.0
+                    : (isPlacement ? pc.CompletionRelief.Placement : pc.CompletionRelief.Regular);
                 double completionFactor = Clamp01((float)((myP - pc.CompletionStart) / pc.CompletionSpan));
                 double relief = completionFactor * completionReliefMax;
 

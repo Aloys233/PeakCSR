@@ -17,6 +17,7 @@ import { handleHistory } from "./handlers/history.js";
 import { handleMatchReport } from "./handlers/report.js";
 import { handleReportDetail } from "./handlers/reportdetail.js";
 import { handlePbsGet, handlePbsPost } from "./handlers/pbs.js";
+import { handlePbBoard } from "./handlers/pbboard.js";
 import { handleAdmin } from "./handlers/admin.js";
 import { handleRecentMatches } from "./handlers/recent.js";
 import { handleStats } from "./handlers/stats.js";
@@ -38,6 +39,7 @@ const EDGE_TTL = {
   version: 60,
   endpoints: 60,
   leaderboard: 20,
+  pbsboard: 15,
   reportdetail: 15,
 };
 
@@ -155,6 +157,19 @@ export default {
               return handleReportDetail(url, env);
             },
             ["matchKey", "steamId"],
+          );
+        });
+      }
+      if (url.pathname === "/api/pbs/board" && request.method === "GET") {
+        return await limited(env, request, "read", function () {
+          return serveWithEdgeCache(
+            request,
+            ctx,
+            EDGE_TTL.pbsboard,
+            function () {
+              return handlePbBoard(url, env);
+            },
+            ["kind", "subKey", "playstyle", "view", "limit", "offset"],
           );
         });
       }

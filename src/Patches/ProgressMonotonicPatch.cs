@@ -218,6 +218,9 @@ namespace PeakCSR
         private static bool _nadirEntered;
         private static bool _nadirRollbackArmed;
 
+        // 供结算侧读取: 本局是否进入过天底 (ELO 进度补偿维度)
+        public static bool SelfEnteredNadir { get { return _nadirEntered; } }
+
         public static void ResetNadirPhase()
         {
             _nadirEntered = false;
@@ -237,6 +240,14 @@ namespace PeakCSR
             if (inNadir)
             {
                 _nadirEntered = true;
+                // 同步给会话: 结算侧的 ELO 进度补偿需要这个维度
+                try
+                {
+                    MatchCoordinator mc = MatchCoordinator.Instance;
+                    MatchSession session = mc != null ? mc.CurrentSession : null;
+                    if (session != null) session.SelfEnteredNadir = true;
+                }
+                catch { }
                 // 首次进入时放行一次回落
                 if (!_nadirRollbackArmed)
                 {

@@ -15,19 +15,29 @@ namespace PeakCSR
         BiomeSegment = 3
     }
 
-    // PB 唯一键: category + subKey
+    // PB 唯一键: category + subKey + 玩法维度
     //
     // 赛段 PB 的段名与群系一一对应 (BiomeSegmenter 会把相邻同名进度点合并成一段),
     // 所以 subKey 直接用群系索引就够了, 不需要再带一个段名字符串。
+    // 玩法维度独立隔离台账: 纯体术成绩天然比标准玩法慢, 两者没有可比性。
     public struct PbKey : IEquatable<PbKey>
     {
         public PbCategory Category;
         public int SubKey;
+        public PcsrPlaystyle Playstyle;
 
         public PbKey(PbCategory category, int subKey)
         {
             Category = category;
             SubKey = subKey;
+            Playstyle = PcsrPlaystyle.Standard;
+        }
+
+        public PbKey(PbCategory category, int subKey, PcsrPlaystyle playstyle)
+        {
+            Category = category;
+            SubKey = subKey;
+            Playstyle = Playstyles.Clamp(playstyle);
         }
 
         public static PbKey AllPeak { get { return new PbKey(PbCategory.AllPeak, 0); } }
@@ -38,9 +48,29 @@ namespace PeakCSR
 
         public static PbKey BiomeSegment(int biome) { return new PbKey(PbCategory.BiomeSegment, biome); }
 
+        public static PbKey AllPeakFor(PcsrPlaystyle playstyle)
+        {
+            return new PbKey(PbCategory.AllPeak, 0, playstyle);
+        }
+
+        public static PbKey AscentFor(int ascent, PcsrPlaystyle playstyle)
+        {
+            return new PbKey(PbCategory.Ascent, ascent, playstyle);
+        }
+
+        public static PbKey SprintBiomeFor(int biome, PcsrPlaystyle playstyle)
+        {
+            return new PbKey(PbCategory.SprintBiome, biome, playstyle);
+        }
+
+        public static PbKey BiomeSegmentFor(int biome, PcsrPlaystyle playstyle)
+        {
+            return new PbKey(PbCategory.BiomeSegment, biome, playstyle);
+        }
+
         public bool Equals(PbKey other)
         {
-            return Category == other.Category && SubKey == other.SubKey;
+            return Category == other.Category && SubKey == other.SubKey && Playstyle == other.Playstyle;
         }
 
         public override bool Equals(object obj)
@@ -50,12 +80,12 @@ namespace PeakCSR
 
         public override int GetHashCode()
         {
-            return ((int)Category << 16) ^ (SubKey & 0xFFFF);
+            return ((int)Category << 20) ^ ((SubKey & 0xFFF) << 8) ^ (int)Playstyle;
         }
 
         public override string ToString()
         {
-            return ((int)Category) + ":" + SubKey;
+            return ((int)Category) + ":" + SubKey + ":" + (int)Playstyle;
         }
     }
 

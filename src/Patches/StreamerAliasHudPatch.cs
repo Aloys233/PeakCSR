@@ -209,6 +209,22 @@ namespace PeakCSR
             return steamName;
         }
 
+        // 参与者行的展示名: PCSR 昵称优先, 主播模式下对手再叠一层别名, 本人不脱敏
+        public static string ResolveParticipantName(RaceParticipant p)
+        {
+            if (p == null) return "";
+            string raw = p.PlayerName ?? "";
+            if (raw.Length == 0) return "";
+            bool self = IsSelfParticipant(p);
+            string display = DisplayNameFor(raw, p.SteamId ?? "");
+            if (string.IsNullOrEmpty(display)) display = raw;
+            if (!self && ShouldAlias() && display.Length >= 2)
+            {
+                display = ForSeed(PcsrLiveRaceGate.CurrentRace, p.SteamId ?? display);
+            }
+            return display;
+        }
+
         // 本机玩家自己的 PCSR 昵称; 没有昵称时返回空串
         public static string SelfNickname()
         {
@@ -221,14 +237,8 @@ namespace PeakCSR
             if (!string.IsNullOrEmpty(nick)) return nick;
 
             // 本机档案可能尚未同步: 主动请求一次, 下一帧就能拿到
-            try
-            {
-                LadderSyncService svc = LadderSyncService.Instance;
-                if (svc != null) svc.RequestProfile(steamId, null);
-            }
-            catch
-            {
-            }
+            // 走 EnsureNickname 去重, 否则 HUD 每帧调用会重复打请求
+            EnsureNickname(steamId);
             return "";
         }
 
@@ -362,7 +372,19 @@ namespace PeakCSR
                 {
                     RaceParticipant p = list[i];
                     if (p == null || p.IsSpectator) continue;
-                    if (IsSelfParticipant(p)) continue;
+                    if (IsSelfParticipant(p))
+                    {
+                        // 自己的名字也要换成 PCSR 昵称, 只是不参与主播脱敏
+                        string selfSteamName = p.PlayerName;
+                        string selfNick = SelfNickname();
+                        if (!string.IsNullOrEmpty(selfSteamName) && selfSteamName.Length >= 2
+                            && !string.IsNullOrEmpty(selfNick)
+                            && !string.Equals(selfSteamName, selfNick, StringComparison.Ordinal))
+                        {
+                            masked = MapRevealMask.ReplaceToken(masked, selfSteamName, selfNick);
+                        }
+                        continue;
+                    }
 
                     EnsureNickname(p.SteamId);
                     string steamName = p.PlayerName;
@@ -399,10 +421,20 @@ namespace PeakCSR
             try
             {
                 if (!PcsrLiveRaceGate.IsPcsrRoom()) return;
-                // 先做昵称替换 (PCSR 房内所有玩家), 主播模式别名在此之上再覆盖
-                if (!HudAlias.IsSelfName(name)) name = HudAlias.ForDisplayName(name);
+                // 先做昵称替换 (PCSR 房内所有玩家, 包含自己), 主播模式别名在此之上再覆盖
+                bool self = HudAlias.IsSelfName(name);
+                if (self)
+                {
+                    string selfNick = HudAlias.SelfNickname();
+                    if (!string.IsNullOrEmpty(selfNick)) name = selfNick;
+                }
+                else
+                {
+                    name = HudAlias.ForDisplayName(name);
+                }
                 if (!HudAlias.ShouldAlias()) return;
-                if (HudAlias.IsSelfName(name)) return;
+                // 本人不脱敏: 必须在改名之前判定, 改名后 IsSelfName 会失配
+                if (self) return;
                 name = HudAlias.ForPlayer(PcsrLiveRaceGate.CurrentRace, name);
             }
             catch (Exception ex)
@@ -425,9 +457,18 @@ namespace PeakCSR
             try
             {
                 if (!PcsrLiveRaceGate.IsPcsrRoom()) return;
-                if (!HudAlias.IsSelfName(name)) name = HudAlias.ForDisplayName(name);
+                bool self = HudAlias.IsSelfName(name);
+                if (self)
+                {
+                    string selfNick = HudAlias.SelfNickname();
+                    if (!string.IsNullOrEmpty(selfNick)) name = selfNick;
+                }
+                else
+                {
+                    name = HudAlias.ForDisplayName(name);
+                }
                 if (!HudAlias.ShouldAlias()) return;
-                if (HudAlias.IsSelfName(name)) return;
+                if (self) return;
                 name = HudAlias.ForPlayer(PcsrLiveRaceGate.CurrentRace, name);
             }
             catch (Exception ex)

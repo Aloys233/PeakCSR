@@ -148,8 +148,10 @@ namespace PeakCSR
 
             // 走统一的编码器
             string msg = kind == "ACK"
-                ? PcsrProtocol.EncodeAck(myElo, Plugin.PluginVersion, session.Format, session.IsRatedMatch, minSupported, myViolations, dirtyRules)
-                : PcsrProtocol.EncodeSyn(myElo, Plugin.PluginVersion, session.Format, session.IsRatedMatch, minSupported, myViolations, dirtyRules);
+                ? PcsrProtocol.EncodeAck(myElo, Plugin.PluginVersion, session.Format, session.IsRatedMatch,
+                    minSupported, myViolations, dirtyRules, session.Playstyle)
+                : PcsrProtocol.EncodeSyn(myElo, Plugin.PluginVersion, session.Format, session.IsRatedMatch,
+                    minSupported, myViolations, dirtyRules, session.Playstyle);
 
             session.HandshakeSendCount++;
             if (_gw.SendChat(msg))

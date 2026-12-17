@@ -74,14 +74,19 @@ namespace PeakCSR
         public int Ascent;
         public int Route;
         public int Seed;
+        // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知)
+        public int SeedType = -1;
         public int LevelIndex;
         public string InviteCode = "";
         public bool IsRatedMatch = true;
+        // 玩法维度: 与赛制/天阶正交, 参与匹配隔离与 ELO 倍率
+        public PcsrPlaystyle Playstyle = PcsrPlaystyle.Standard;
 
         // 排队二次校验: 排队期间以 _pending* 为准 (房间值可能已被上一局覆写)
         public bool StrictRulesetJoin;
         public PcsrRuleFormat PendingFormat = PcsrRuleFormat.StandardAllPeak;
         public int PendingAscent;
+        public PcsrPlaystyle PendingPlaystyle = PcsrPlaystyle.Standard;
 
         // 本机最近一次真正参与过的房间号, 用于区分"我自己的局"与"别人遗留的幽灵房"
         public string LastOwnedRaceCode = "";
@@ -130,6 +135,19 @@ namespace PeakCSR
         public float SelfProgress;
         public float MyBestProgress;
         public float OppBestProgress;
+        // 强制天底局(ascent>=8 且非冲刺): 双方是否进入过天底
+        // 用于进度回落修正与 ELO 进度补偿维度
+        public bool SelfEnteredNadir;
+        public bool OppEnteredNadir;
+
+        // 是否强制要求走天底才能完赛 (与 Ascents.shouldRequireNadir 同口径)
+        public bool IsNadirRequiredMatch
+        {
+            get
+            {
+                return Format != PcsrRuleFormat.BiomeSprint && Ascent >= SprintRoutePool.NadirRequiredAscent;
+            }
+        }
 
         // ===== 计时 =====
         public CsMatchState State = CsMatchState.SearchingLobby;
@@ -143,6 +161,7 @@ namespace PeakCSR
         public bool RoomOpInFlight;
         public float NextLobbyPollTime;
         public bool ConvergeFetchInFlight;
+        public float ConvergeFetchStartedAt = -1f;
         public float NextConvergePollTime;
 
         // ===== 开赛倒计时 =====
@@ -354,21 +373,56 @@ namespace PeakCSR
         // 排队/建房意图窗口: 会话对象可能在中途被销毁, 地图遮蔽闸门靠它兜底
         public const float QueueIntentHideSeconds = 30f;
 
-        // ===== 赛中 30s 投票换图 (核心体: 作废回城后重开) =====
+        // ===== 赛中 30s 双人投票 (换图 / 平局共用状态机) =====
         //
-        // 双方同意 -> 本局作废 -> 3 秒后回主菜单 -> 沿用当前赛制重排,
-        // 并在新会话里事后校验对手身份, 撞到别人就退房重排
-        public bool MyRerollVoteActive;
-        public bool OppRerollVoteActive;
-        public float RerollVoteDeadline;
+        // 双方同意 -> 本局作废 -> 3 秒后回主菜单;
+        // 换图额外沿用当前赛制重排并在新会话里事后校验对手身份
+        public readonly PairVoteState RerollVote = new PairVoteState();
+        public readonly PairVoteState DrawVote = new PairVoteState();
+
+        // 兼容旧调用点: 换图票状态代理到 RerollVote
+        public bool MyRerollVoteActive { get { return RerollVote.MyActive; } set { RerollVote.MyActive = value; } }
+        public bool OppRerollVoteActive { get { return RerollVote.OppActive; } set { RerollVote.OppActive = value; } }
+        public float RerollVoteDeadline { get { return RerollVote.Deadline; } set { RerollVote.Deadline = value; } }
+        public bool MyDrawVoteActive { get { return DrawVote.MyActive; } set { DrawVote.MyActive = value; } }
+        public bool OppDrawVoteActive { get { return DrawVote.OppActive; } set { DrawVote.OppActive = value; } }
+        public float DrawVoteDeadline { get { return DrawVote.Deadline; } set { DrawVote.Deadline = value; } }
+
         public int ProposedSeed;
         public int ProposedLevelIndex;
         public int ProposedRoute;
 
-        // 本局已进入"换图重开"收尾流程 (作废 + 等待回城, 期间不再判负/再投票)
-        public bool RerollRematchArmed;
+        public PairVoteState Vote(PairVoteKind kind)
+        {
+            return kind == PairVoteKind.Draw ? DrawVote : RerollVote;
+        }
+
+        public bool OtherVoteActive(PairVoteKind kind)
+        {
+            return Vote(kind == PairVoteKind.Draw ? PairVoteKind.Reroll : PairVoteKind.Draw).AnyActive;
+        }
+
+        public bool AnyVoteActive
+        {
+            get { return RerollVote.AnyActive || DrawVote.AnyActive; }
+        }
+
+        public void ClearAllVotes()
+        {
+            RerollVote.Reset();
+            DrawVote.Reset();
+        }
+
+        // 本局已进入"投票后收尾"流程 (作废 + 等待回城, 期间不再判负/再投票)
+        public bool VoteLeaveArmed;
         // 回主菜单的时刻 (迁移期内所有掉线判定让路)
-        public float RerollRematchLeaveAt = -1f;
+        public float VoteLeaveAt = -1f;
+        // 回城后是否自动重排 (换图 true / 平局 false)
+        public bool VoteLeaveQueueAfterReturn;
+
+        // 兼容旧调用点: 换图重开语义与通用投票收尾一致
+        public bool RerollRematchArmed { get { return VoteLeaveArmed; } set { VoteLeaveArmed = value; } }
+        public float RerollRematchLeaveAt { get { return VoteLeaveAt; } set { VoteLeaveAt = value; } }
 
         // 换图重开的事后约束: 本次匹配期望撞到的对手 SteamId
         // 会话对象会被销毁重建, 跨会话的期望值存在 MatchCoordinator 层,
@@ -385,10 +439,10 @@ namespace PeakCSR
         // 地图身份最近一次变化的时刻, 用于推迟赛段区间登记
         public float MapIdentityChangedAt = -1f;
 
-        // 换图收尾期: 从"双方同意"到"回城完成"之间, 心跳/掉线/结算一律让路
+        // 投票收尾期: 从"双方同意"到"回城完成"之间, 心跳/掉线/结算一律让路
         public bool RerollMigrating
         {
-            get { return RerollRematchArmed; }
+            get { return VoteLeaveArmed; }
         }
 
         // ===== 作废延迟退房 =====
@@ -417,90 +471,16 @@ namespace PeakCSR
 
         // ===== 本局分段与数据采集 =====
         public readonly SplitTracker Splits = new SplitTracker();
-        // 用 Seed + LevelIndex 共同标识地图身份
-        private int _routeSpanSeed = -1;
-        private int _routeSpanLevel = -999;
-
-        // 赛中固化的赛段进度边界快照
-        private SegmentProgressPlan _segmentPlan;
-        // 构建失败后的下次重试时刻 (-1 表示不处于退避中)
-        private float _segmentPlanRetryAt = -1f;
-        private int _segmentPlanRetries;
-        private const int MaxSegmentPlanRetries = 6;
-        private const float SegmentPlanRetrySeconds = 5f;
+        // 赛段规划 (由 SessionSegmentPlanner 承担)
+        private readonly SessionSegmentPlanner _segmentPlanner;
+        // 服务端快照同步 (由 SessionRaceSync 承担)
+        private readonly SessionRaceSync _raceSync;
 
         // 当前本局的段边界快照; 未登记时返回 Invalid, 调用方必须放弃计算止步比例
-        public SegmentProgressPlan CurrentSegmentPlan
-        {
-            get { return _segmentPlan != null ? _segmentPlan : SegmentProgressPlan.Invalid; }
-        }
+        public SegmentProgressPlan CurrentSegmentPlan { get { return _segmentPlanner.CurrentSegmentPlan; } }
 
         // 每帧安全: 未构建成功且不在退避期时才真正尝试
-        public void TickSegmentPlan()
-        {
-            if (_segmentPlan != null) return;
-            if (_segmentPlanRetries >= MaxSegmentPlanRetries) return;
-            if (_segmentPlanRetryAt > 0f && Now() < _segmentPlanRetryAt) return;
-            RebuildSegmentPlan();
-        }
-
-        // 重建段边界快照 (锚点链与本局路线一致时才可能成功)
-        private void RebuildSegmentPlan()
-        {
-            _segmentPlan = null;
-            try
-            {
-                // 已登记就不必再解析一次区间 (每帧都会走到这里)
-                bool sameMap = Splits.RouteStartIndex >= 0
-                    && _routeSpanSeed == Seed && _routeSpanLevel == LevelIndex;
-                if (!sameMap) EnsureRouteSpanRegistered();
-
-                // 仍未登记成功: 计入退避, 否则每帧都会重跑一次区间解析
-                if (Splits.RouteStartIndex < 0)
-                {
-                    ScheduleSegmentPlanRetry("赛段区间尚未登记");
-                    return;
-                }
-
-                List<BiomeSegment> segs = BuildRouteSegments();
-                if (segs == null || segs.Count == 0) return;
-
-                IRankedPeakGateway gw = _gw;
-                if (gw == null) return;
-
-                ProgressAnchor[] anchors;
-                if (!gw.TryGetRouteAnchors(Splits.RouteEndIndex >= 0 ? Route : 0, out anchors)) return;
-                if (anchors == null || anchors.Length < 2) return;
-
-                SegmentProgressPlan plan = SegmentProgressPlan.Build(segs, anchors);
-                if (!plan.Valid)
-                {
-                    ScheduleSegmentPlanRetry("锚点进度不足");
-                    return;
-                }
-                _segmentPlan = plan;
-                _segmentPlanRetryAt = -1f;
-            }
-            catch (Exception ex)
-            {
-                ScheduleSegmentPlanRetry(ex.Message);
-            }
-        }
-
-        // 失败后延后重试: 只在第一次与最后一次各打一条, 避免刷屏
-        private void ScheduleSegmentPlanRetry(string why)
-        {
-            _segmentPlanRetries++;
-            _segmentPlanRetryAt = Now() + SegmentPlanRetrySeconds;
-            if (_segmentPlanRetries == 1 || _segmentPlanRetries >= MaxSegmentPlanRetries)
-            {
-                PcsrLog.LogWarning("[PeakCSR] 段边界快照构建失败 (" + why + ")，第 "
-                    + _segmentPlanRetries + "/" + MaxSegmentPlanRetries + " 次; "
-                    + (_segmentPlanRetries >= MaxSegmentPlanRetries
-                        ? "本局战报不再显示止步比例。"
-                        : "稍后重试。"));
-            }
-        }
+        public void TickSegmentPlan() { _segmentPlanner.TickSegmentPlan(); }
 
         public string StatusMessage = "";
 
@@ -508,12 +488,21 @@ namespace PeakCSR
         private readonly Action _notify;
         private MatchSettlementService _settlement;
 
-        public MatchSession(IRankedPeakGateway gw, PcsrRuleFormat format, int ascent, bool rated, float queueStartTime, Action notify)
+        // 供协作类 (SessionRaceSync 等) 访问的只读入口
+        internal IRankedPeakGateway Gateway { get { return _gw; } }
+        internal MatchSettlementService SettlementService { get { return _settlement; } }
+
+        public MatchSession(IRankedPeakGateway gw, PcsrRuleFormat format, int ascent, bool rated, float queueStartTime, Action notify,
+            PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             _gw = gw;
+            _segmentPlanner = new SessionSegmentPlanner(this, gw);
+            _raceSync = new SessionRaceSync(this, gw);
             Format = format;
             Ascent = RoomMagicCodec.ClampAscent(ascent);
             IsRatedMatch = rated;
+            Playstyle = Playstyles.Clamp(playstyle);
+            PendingPlaystyle = Playstyle;
             QueueStartTime = queueStartTime;
             _notify = notify;
         }
@@ -545,13 +534,13 @@ namespace PeakCSR
             }
         }
 
-        // 换图投票解锁门槛: 双方都已进图且开赛满 15 秒
+        // 投票解锁门槛: 双方都已进图且开赛满 15 秒 (换图与平局共用)
         public const float RerollVoteMinElapsedSeconds = 15f;
 
         // 地图身份变化后等多久才允许登记赛段区间 (留出读图/切场景时间)
         public const float MapReloadSettleSeconds = 20f;
 
-        public bool CanInitiateReroll
+        public bool CanInitiateVote
         {
             get
             {
@@ -562,6 +551,8 @@ namespace PeakCSR
                 return Now() - MatchStartTime >= RerollVoteMinElapsedSeconds;
             }
         }
+
+        public bool CanInitiateReroll { get { return CanInitiateVote; } }
 
         // 解锁剩余秒数; 已解锁或不在跑图阶段返回 0
         public int RerollUnlockRemainingSeconds
@@ -576,11 +567,12 @@ namespace PeakCSR
 
         public int RerollVoteRemainingSeconds
         {
-            get
-            {
-                if (!MyRerollVoteActive && !OppRerollVoteActive) return 0;
-                return Math.Max(0, Mathf.CeilToInt(RerollVoteDeadline - Now()));
-            }
+            get { return RerollVote.RemainingSeconds(Now()); }
+        }
+
+        public int DrawVoteRemainingSeconds
+        {
+            get { return DrawVote.RemainingSeconds(Now()); }
         }
 
         private static float Now()
@@ -620,8 +612,16 @@ namespace PeakCSR
             HandshakeSendOkCount = 0;
             // 诊断限流标记同样按对手隔离, 否则第二个对手的链路故障会被吞掉
             SilentChannelDiagLogged = false;
+            ResetOpponentGateState();
+            // 合成阻塞同样要跟着重算
+            BlockReason = SelfModBlocked ? SelfModBlockReason
+                : (ModSetMismatch ? ModSetBlockReason : VersionBlockReason);
+        }
+
+        // 按对手绑定的协议版本 / 模组门禁状态: 换人时必须整体清零重判
+        internal void ResetOpponentGateState()
+        {
             // 换人后协议版本必须重新协商, 否则新对手会继承上一任的版本判定
-            // 用 -1 表示"未知"
             OpponentProtocolVersion = PcsrProtocol.UnknownProtocolVersion;
             OpponentProtocolVersionKnown = false;
             ProtocolMismatch = false;
@@ -637,9 +637,6 @@ namespace PeakCSR
             EffectiveMinSupported = "";
             VersionVerdict = PcsrVersionVerdict.Unknown;
             VersionBlockReason = "";
-            // 合成阻塞同样要跟着重算
-            BlockReason = SelfModBlocked ? SelfModBlockReason
-                : (ModSetMismatch ? ModSetBlockReason : VersionBlockReason);
         }
 
         // 这名对手是否刚刚被我们移出过 (冷却期内不再重复移出)
@@ -705,18 +702,22 @@ namespace PeakCSR
         public void ResetForNewRace()
         {
             // 换局后段边界必须重新登记, 旧快照属于上一张图
-            _segmentPlan = null;
-            _segmentPlanRetries = 0;
-            _segmentPlanRetryAt = -1f;
+            _segmentPlanner.ResetForNewRace();
 
             MyBestProgress = 0f;
             OppBestProgress = 0f;
             SelfProgress = 0f;
             OpponentProgress = 0f;
-            MyRerollVoteActive = false;
-            OppRerollVoteActive = false;
+            SelfEnteredNadir = false;
+            OppEnteredNadir = false;
+            ClearAllVotes();
+            VoteLeaveArmed = false;
+            VoteLeaveAt = -1f;
+            VoteLeaveQueueAfterReturn = false;
             StartAnnounced = false;
             LastCountdownShown = -1f;
+            // 换图重开: 上一局预测的宝石类型必须清零
+            SeedType = -1;
             // 换图重开: 上一局的登顶宣告与仲裁状态必须清零, 否则新局会被旧结果锁死
             SelfPeakMs = 0L;
             OppPeakMs = 0L;
@@ -770,246 +771,8 @@ namespace PeakCSR
         }
 
 
-        // =====================================================================
-        // 服务端房间快照同步 (原 MatchController.SyncFromRaceInfo 逐行迁移)
-        // =====================================================================
-        public void SyncFromRaceInfo(RaceInfo race)
-        {
-            if (race == null) return;
-
-            // 地图身份变了就记一笔时刻
-            if (race.LevelIndex != LevelIndex || race.Seed != Seed)
-            {
-                MapIdentityChangedAt = Now();
-            }
-
-            if (race.InviteCode != null) InviteCode = race.InviteCode;
-            Seed = race.Seed;
-            LevelIndex = race.LevelIndex;
-            Ascent = race.Ascent;
-            Route = race.Route;
-
-            string mySteamId = _gw.MySteamId;
-            RaceParticipant self = null;
-            RaceParticipant opp = null;
-
-            if (race.Participants != null)
-            {
-                for (int i = 0; i < race.Participants.Count; i++)
-                {
-                    RaceParticipant p = race.Participants[i];
-                    if (p == null || p.IsSpectator || p.Removed) continue;
-                    if (p.SteamId == mySteamId) self = p;
-                    else opp = p;
-                }
-            }
-
-            if (self != null)
-            {
-                bool selfDone = self.State == "finished";
-                SelfProgress = self.Progress;
-                // 未完赛却报 100% 只可能是旧的"终局强制 1.0"污染, 不能记进战报
-                if (!selfDone && self.Progress >= 0.999f && MyBestProgress < 0.999f)
-                {
-                    // 忽略这一帧伪值
-                }
-                else if (!selfDone && self.Progress < 0.95f && MyBestProgress >= 0.999f)
-                {
-                    // 自愈: 之前被污染成 1.0, 用真实值覆盖回去
-                    MyBestProgress = self.Progress;
-                }
-                else if (self.Progress > MyBestProgress)
-                {
-                    MyBestProgress = self.Progress;
-                }
-            }
-
-            if (opp != null)
-            {
-                if (OpponentSteamId != opp.SteamId)
-                {
-                    // 换人: 上一位对手的峰值与倒计时都不能留给新对手
-                    OppBestProgress = 0f;
-                    StartCountdownUntil = -1f;
-                    HostStartRequested = false;
-                    OpponentSteamId = opp.SteamId;
-                    OpponentJoinedTime = Now();
-                    OpponentVerified = false;
-                    HandshakeAcked = false;
-                    NextHandshakeSendTime = 0f;
-                    // 握手诊断按对手隔离
-                    HandshakeSendCount = 0;
-                    HandshakeSendOkCount = 0;
-                    // 版本/协议判定同样是按人绑定的: 不清会让新对手继承上一任的结论
-                    OpponentProtocolVersion = PcsrProtocol.UnknownProtocolVersion;
-                    OpponentProtocolVersionKnown = false;
-                    ProtocolMismatch = false;
-                    OpponentPluginVersion = "";
-                    OpponentPluginVersionKnown = false;
-                    OpponentMinSupported = "";
-                    OpponentModViolations = "";
-                    OpponentModViolationsKnown = false;
-                    ModSetMismatch = false;
-                    ModSetBlockReason = "";
-                    VersionVerdict = PcsrVersionVerdict.Unknown;
-                    VersionBlockReason = "";
-                    // 本机自己模组违规 (SelfModBlocked) 是与人无关的阻塞, 按同一优先级重算一次
-                    BlockReason = SelfModBlocked ? SelfModBlockReason
-                        : (ModSetMismatch ? ModSetBlockReason : VersionBlockReason);
-                }
-                // 展示名统一走 PCSR 昵称
-                OpponentName = PcsrDisplayName.Resolve(opp.SteamId, opp.PlayerName ?? "");
-                // 对手回来了 (重连/换房): 清掉"已消失"标记, 避免下次它再掉线时不作废
-                OpponentDepartedObserved = false;
-                RaceJustLostOpponent = false;
-                bool oppDone = opp.State == "finished";
-                OpponentProgress = opp.Progress;
-                OpponentStamina = opp.Stamina ?? 1f;
-                OpponentHealth = opp.Health ?? 1f;
-                OpponentDown = opp.Down;
-                if (!oppDone && opp.Progress >= 0.999f && OppBestProgress < 0.999f)
-                {
-                    // 同上: 对手掉线/未登顶时被伪造成 100%, 不采纳
-                }
-                else if (!oppDone && opp.Progress < 0.95f && OppBestProgress >= 0.999f)
-                {
-                    OppBestProgress = opp.Progress;
-                }
-                else if (opp.Progress > OppBestProgress)
-                {
-                    OppBestProgress = opp.Progress;
-                }
-            }
-            else if (State == CsMatchState.WaitingOpponent)
-            {
-                ResetOpponentInfo();
-            }
-            else if (!string.IsNullOrEmpty(OpponentSteamId)
-                && (State == CsMatchState.Countdown || State == CsMatchState.LoadingLevel))
-            {
-                // 就绪/倒计时阶段对手退出
-                if (!RaceJustLostOpponent)
-                {
-                    RaceJustLostOpponent = true;
-                    PcsrLog.LogWarning("[PeakCSR] 对手在 " + State
-                        + " 阶段离开了房间（比赛尚未开始），本局取消。");
-                }
-            }
-
-            // 真的离开"等人"阶段就说明开赛链路已经通了, 清零重试计数
-            if (race.Status == "loading" || race.Status == "countdown" || race.Status == "running")
-            {
-                LobbyErrorRetries = 0;
-                NextLobbyRetryAt = 0f;
-                StartAttempts = 0;
-                StartAttemptAt = -1f;
-            }
-
-            // 自定义规则持续监控
-            if (CustomRuleGuard.IsDirtyRace(race))
-            {
-                string desc = CustomRuleGuard.Describe(race);
-                if (DowngradeToUnrated(desc))
-                {
-                    PcsrLog.LogWarning("[PeakCSR] 房间 [" + InviteCode + "] 运行中检出非原版规则 ("
-                        + desc + ")，本局改为不计分。状态=" + State);
-                    try
-                    {
-                        _gw.PushSystemChat(CsrLoc.T("chat.custom_rules.unrated", desc));
-                    }
-                    catch
-                    {
-                    }
-                    Notify();
-                }
-            }
-
-            // 实时采集双方分段打卡时间 (营火分段)
-            CaptureLiveSplits(self, opp, race);
-
-            if (race.Status == "loading" && State != CsMatchState.Finished)
-            {
-                // 每次进入加载阶段都重新计时
-                if (State != CsMatchState.LoadingLevel) LoadingSince = -1f;
-                State = CsMatchState.LoadingLevel;
-                StatusMessage = CsrLoc.T("status.loading_island");
-            }
-            else if (race.Status == "countdown" && State != CsMatchState.Finished)
-            {
-                State = CsMatchState.Countdown;
-                long ms = _gw.MsUntilStart.HasValue ? _gw.MsUntilStart.Value : 0;
-                if (ms > 0)
-                {
-                    StatusMessage = CsrLoc.T("status.countdown", (ms / 1000f).ToString("F1"));
-                }
-                else
-                {
-                    // 倒计时已归零: 直接进入 Running
-                    State = CsMatchState.Running;
-                    if (MatchStartTime < 0f) MatchStartTime = Now();
-                    StatusMessage = CsrLoc.T("status.running", OpponentName, OpponentElo);
-                    if (!StartAnnounced)
-                    {
-                        StartAnnounced = true;
-                        _gw.PushSystemChat(CsrLoc.T("chat.match.start"));
-                    }
-                }
-            }
-            else if (race.Status == "running" && State != CsMatchState.Finished)
-            {
-                State = CsMatchState.Running;
-                if (MatchStartTime < 0f) MatchStartTime = Now();
-
-                // 开赛期场景校验: 服务端已把房间推进到 running, 本机却从未加载过本局地图
-                // 这种局没有任何可比性, 打上地图不一致标记, 结算侧会直接作废
-                if (!EnteredMatchSceneOnce && !SwitchingRerollRoom && !RerollMigrating)
-                {
-                    FlagMapIdentityMismatch(
-                        "服务端已开赛但本机从未加载本局地图 (可能是在原版模式地图里发起的匹配)");
-                }
-
-                // 真正开赛只广播一次
-                if (!StartAnnounced)
-                {
-                    StartAnnounced = true;
-                    _gw.PushSystemChat(CsrLoc.T("chat.match.start"));
-                }
-
-                if (!MyRerollVoteActive && !OppRerollVoteActive)
-                {
-                    // 对手已完赛: 说明服务端 rank 快照可能没到位, 提示约 30s 后房间自动收尾
-                    if (opp != null && opp.State == "finished")
-                    {
-                        StatusMessage = CsrLoc.T("status.opp_finished_wait");
-                        if (!OppPeakAnnounced)
-                        {
-                            OppPeakAnnounced = true;
-                            OppDcAnnounced = true;
-                            double oppSec = (opp.TotalMs ?? 0) / 1000.0;
-                            _gw.PushSystemChat(CsrLoc.T("chat.match.opp_peak", OpponentName, CsrFormat.FormatClock(oppSec)));
-                        }
-                        // 对手先登顶后, 房间由服务端 AutoEndMs 收尾, 把倒计时也广播出去
-                        AnnounceRoomClosing();
-                    }
-                    else
-                    {
-                        StatusMessage = CsrLoc.T("status.running", OpponentName, OpponentElo);
-                    }
-                }
-            }
-
-            // 迁移期冻结胜负判定
-            if (!SwitchingRerollRoom
-                && !RerollMigrating
-                && (State == CsMatchState.Running || State == CsMatchState.Countdown || State == CsMatchState.LoadingLevel || race.Status == "finished")
-                && State != CsMatchState.Finished
-                && _settlement != null)
-            {
-                _settlement.EvaluateWinCondition(this, race, self, opp);
-            }
-
-            Notify();
-        }
+        // 服务端房间快照同步 (委托 SessionRaceSync)
+        public void SyncFromRaceInfo(RaceInfo race) { _raceSync.Sync(race); }
 
         // ===== 对局状态广播 (每局每条只推一次) =====
 
@@ -1069,7 +832,7 @@ namespace PeakCSR
             // 否则 Tick 不再重发, 仲裁可能在对端没收到 PEAK 的情况下判我方胜
             if (!SelfPeakBroadcasted)
             {
-                if (_gw.SendChat(PcsrProtocol.EncodePeak(SelfPeakMs)))
+                if (_gw.SendChat(PcsrProtocol.EncodePeak(SelfPeakMs, SelfEnteredNadir)))
                 {
                     SelfPeakBroadcasted = true;
                     SelfPeakBroadcastAt = Now();
@@ -1097,8 +860,9 @@ namespace PeakCSR
         }
 
         // 记录收到的对手登顶宣告 (重复包只认第一条)
-        public void NoteOpponentPeak(long elapsedMs)
+        public void NoteOpponentPeak(long elapsedMs, bool opponentEnteredNadir = false)
         {
+            if (opponentEnteredNadir) OppEnteredNadir = true;
             if (OppPeakMs > 0) return;
             if (elapsedMs <= 0)
             {
@@ -1122,11 +886,82 @@ namespace PeakCSR
                     EnsureRouteSpanRegistered();
                     Splits.ObserveCompletion(OpponentSteamId, Splits.FinalSegmentKey,
                         Splits.FinalBoundaryIndex, elapsedMs);
+                    // 战报已弹出时对手终段才到: 就地补上对方的终段用时
+                    MatchSettlementService.RefreshOpponentSplitsInPostMatch(this);
                 }
             }
             catch (Exception ex)
             {
                 PcsrLog.LogWarning("[PeakCSR] 对手终段记录失败: " + ex.Message);
+            }
+        }
+
+        // 本局已结算后收到的迟到 PEAK: 只补战报里的对手终段, 不再播报也不改判
+        public void NoteOpponentPeakForPostMatch(long elapsedMs, bool opponentEnteredNadir = false)
+        {
+            if (opponentEnteredNadir) OppEnteredNadir = true;
+            if (OppPeakMs > 0) return;
+            if (elapsedMs <= 0) return;
+            OppPeakMs = elapsedMs;
+            OppPeakReceivedAt = Now();
+            try
+            {
+                if (!string.IsNullOrEmpty(OpponentSteamId))
+                {
+                    EnsureRouteSpanRegistered();
+                    Splits.ObserveCompletion(OpponentSteamId, Splits.FinalSegmentKey,
+                        Splits.FinalBoundaryIndex, elapsedMs);
+                    MatchSettlementService.RefreshOpponentSplitsInPostMatch(this);
+                }
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 迟到的对手终段补记失败: " + ex.Message);
+            }
+        }
+
+        // 我方点亮篝火: 把权威分段用时当场发给对手
+        public void AnnounceLocalSplit(int boundaryIndex, long elapsedMs)
+        {
+            if (State != CsMatchState.Running) return;
+            if (MatchVoided || DisconnectConfirmed || VoidSubmitted) return;
+            if (string.IsNullOrEmpty(OpponentSteamId)) return;
+            if (boundaryIndex < 0 || elapsedMs <= 0) return;
+            try
+            {
+                _gw.SendChat(PcsrProtocol.EncodeSplit(boundaryIndex, elapsedMs));
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 发送分段打卡失败: " + ex.Message);
+            }
+        }
+
+        // 收到对手的篝火分段打卡: 以篝火优先级写入, 覆盖进度点投影值
+        public void NoteOpponentSplit(int boundaryIndex, long elapsedMs)
+        {
+            if (string.IsNullOrEmpty(OpponentSteamId)) return;
+            if (boundaryIndex < 0 || elapsedMs <= 0) return;
+            try
+            {
+                EnsureRouteSpanRegistered();
+                if (Splits.RouteStartIndex >= 0 && boundaryIndex < Splits.RouteStartIndex) return;
+                if (Splits.RouteEndIndex >= 0 && boundaryIndex > Splits.RouteEndIndex) return;
+                // 终段只认 PEAK 包, 避免和完赛用时抢占同一槽位
+                if (Splits.FinalBoundaryIndex >= 0 && boundaryIndex >= Splits.FinalBoundaryIndex) return;
+
+                ProgressPointInfo[] pts = _gw.GetProgressPoints();
+                if (pts == null || boundaryIndex >= pts.Length) return;
+                string key = SplitCapturePatch.ResolveCaptureKey(pts[boundaryIndex].Title);
+                if (string.IsNullOrEmpty(key)) return;
+
+                Splits.ObserveCampfire(OpponentSteamId, key, boundaryIndex, elapsedMs);
+                // 战报已经弹出过: 立刻刷新对手半边
+                MatchSettlementService.RefreshOpponentSplitsInPostMatch(this);
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 对手分段打卡写入失败: " + ex.Message);
             }
         }
 
@@ -1204,7 +1039,7 @@ namespace PeakCSR
 
         // 采集双方分段耗时, 用于赛后战报
         // 本地走篝火事件 (CampfireSplitPatch), 对手走进度点索引投影
-        private void CaptureLiveSplits(RaceParticipant self, RaceParticipant opp, RaceInfo race)
+        internal void CaptureLiveSplits(RaceParticipant self, RaceParticipant opp, RaceInfo race)
         {
             try
             {
@@ -1299,166 +1134,11 @@ namespace PeakCSR
             return MapIdentityMismatch;
         }
 
-        // 把本局路线的进度点区间登记进 SplitTracker (每张地图只需一次)
-        //
-        // 迁移期不登记, 等真正进图(场景切换完成)再登记
-        public void EnsureRouteSpanRegistered()
-        {
-            bool sameMap = Splits.RouteStartIndex >= 0
-                && _routeSpanSeed == Seed && _routeSpanLevel == LevelIndex;
-            if (sameMap) return;
-            if (SwitchingRerollRoom || RerollMigrating) return;
-            // 地图身份刚变过: 场景里的进度点很可能还是上一张图的, 等加载完再登记
-            if (MapIdentityChangedAt > 0f && Now() - MapIdentityChangedAt < MapReloadSettleSeconds) return;
-            IRankedPeakGateway gw = _gw;
-            if (gw == null) return;
-            int start;
-            int end;
-            if (!gw.TryResolveRouteSpanFor(Route, out start, out end)) return;
-            Splits.SetRoute(start, end);
-            _routeSpanSeed = Seed;
-            _routeSpanLevel = LevelIndex;
-            // 只留进度点区间: Route/群系名属于盲打期必须隐藏的信息
-            PcsrLog.LogInfo("[PeakCSR] 本局赛段区间: 进度点 " + start + ".." + end);
-
-            // 终段边界必须在区间确定后立刻登记
-            RegisterFinalBoundary();
-            LogRouteSpanDiagnostics(gw, start, end);
-
-            // 段边界快照在这里固化
-            RebuildSegmentPlan();
-            if (CurrentSegmentPlan.Valid)
-            {
-                SegmentProgressPlan plan = CurrentSegmentPlan;
-                PcsrLog.LogInfo("[PeakCSR] 段边界快照已固化: " + plan.Count + " 段, 末段边界="
-                    + plan.Bound[plan.Count].ToString("F3"));
-            }
-        }
-
-        // 从段模型反推终段边界与前一段边界, 交给 SplitTracker
-        private void RegisterFinalBoundary()
-        {
-            try
-            {
-                List<BiomeSegment> segs = BuildRouteSegments();
-                if (segs == null || segs.Count == 0) return;
-                BiomeSegment last = segs[segs.Count - 1];
-                int preBoundary = segs.Count >= 2 ? segs[segs.Count - 2].LastPointIdx : -1;
-                Splits.SetFinalBoundary(last.LastPointIdx, preBoundary, last.Key);
-                // 只打索引: 段名就是群系名, 结算前不能出现在任何地方
-                PcsrLog.LogInfo("[PeakCSR] 终段边界: idx=" + last.LastPointIdx
-                    + " 前段边界=" + preBoundary);
-            }
-            catch (Exception ex)
-            {
-                PcsrLog.LogWarning("[PeakCSR] 终段边界登记失败: " + ex.Message);
-            }
-        }
-
-        // 分段域自检: 只打"结构是否自洽"的结论, 不输出任何地图/群系身份
-        // 用途: 确认段序号与进度点索引是否对得上
-        // 只读诊断, 不参与任何判定
-        private void LogRouteSpanDiagnostics(IRankedPeakGateway gw, int spanStart, int spanEnd)
-        {
-            try
-            {
-                ProgressPointInfo[] pts = gw.GetProgressPoints();
-                if (pts == null || pts.Length == 0)
-                {
-                    PcsrLog.LogWarning("[PeakCSR] 分段自检: 进度点为空 (地图可能尚未加载)");
-                    return;
-                }
-
-                int segNum = -1;
-                try { segNum = (int)MapHandler.CurrentSegmentNumber; }
-                catch { }
-
-                int segCount = -1;
-                try { segCount = BuildRouteSegments().Count; }
-                catch { }
-
-                PcsrLog.LogInfo("[PeakCSR] 分段自检: 点数=" + pts.Length
-                    + " 段号=" + segNum
-                    + " 段数=" + segCount
-                    + " span=[" + spanStart + ".." + spanEnd + "]");
-            }
-            catch (Exception ex)
-            {
-                PcsrLog.LogWarning("[PeakCSR] 分段自检失败: " + ex.Message);
-            }
-        }
-
-        // 新地图的进度点表已加载: 之前缓存的区间属于上一张图, 作废
-        public void InvalidateRouteSpan()
-        {
-            _routeSpanSeed = -1;
-            _routeSpanLevel = -999;
-            // 段边界快照同样属于上一张图, 必须一起丢掉
-            _segmentPlan = null;
-            Splits.SetRoute(-1, -1);
-        }
-
-        // 构建本局路线的赛段模型 (段名与端点全部取自真实进度点/篝火)
-        public List<BiomeSegment> BuildRouteSegments()
-        {
-            EnsureRouteSpanRegistered();
-            return BuildRouteSegmentsCore();
-        }
-
-        // 只构建, 不触发区间登记
-        private List<BiomeSegment> BuildRouteSegmentsCore()
-        {
-            IRankedPeakGateway gw = _gw;
-            if (gw == null) return new List<BiomeSegment>();
-
-            ProgressPointInfo[] pts = gw.GetProgressPoints();
-            if (pts == null || pts.Length < 2) return new List<BiomeSegment>();
-
-            BiomeSegmenter.PointInput[] input = new BiomeSegmenter.PointInput[pts.Length];
-            for (int i = 0; i < pts.Length; i++)
-            {
-                input[i].Title = pts[i].Title;
-                input[i].HasPosition = pts[i].HasPosition;
-                input[i].Y = pts[i].Y;
-                input[i].Z = pts[i].Z;
-                input[i].IsNadir = pts[i].IsNadir;
-            }
-
-            // 出口篝火查询: 取不到时返回 null, 由段模型回退到"下一进度点"
-            Func<int, SegmentPoint?> fireAt = delegate (int boundaryIdx)
-            {
-                SegmentPoint fire;
-                if (!gw.TryGetCampfirePoint(boundaryIdx, out fire)) return null;
-                return (SegmentPoint?)fire;
-            };
-
-            // 直接取本局锚点链, 段终点 = 路线终点锚点。
-            ProgressAnchor[] anchors;
-            if (gw.TryGetRouteAnchors(Splits.RouteEndIndex >= 0 ? Route : 0, out anchors)
-                && anchors != null && anchors.Length >= 2)
-            {
-                ProgressAnchor end = anchors[anchors.Length - 1];
-                return BiomeSegmenter.Build(
-                    input,
-                    Splits.RouteStartIndex,
-                    Splits.RouteEndIndex,
-                    delegate (int boundaryIdx)
-                    {
-                        // 最后一个边界映射到真实终点锚点 (登顶点), 不使用出口篝火
-                        if (boundaryIdx > Splits.RouteEndIndex)
-                        {
-                            return (SegmentPoint?)new SegmentPoint
-                            {
-                                Y = end.Y,
-                                Z = end.Z
-                            };
-                        }
-                        return fireAt(boundaryIdx);
-                    });
-            }
-
-            return BiomeSegmenter.Build(input, Splits.RouteStartIndex, Splits.RouteEndIndex, fireAt);
-        }
+        // 赛段规划 (委托 SessionSegmentPlanner)
+        public void EnsureRouteSpanRegistered() { _segmentPlanner.EnsureRouteSpanRegistered(); }
+        public void RecordNadirEntrySplit(long elapsedMs) { _segmentPlanner.RecordNadirEntrySplit(elapsedMs); }
+        public void InvalidateRouteSpan() { _segmentPlanner.InvalidateRouteSpan(); }
+        public List<BiomeSegment> BuildRouteSegments() { return _segmentPlanner.BuildRouteSegments(); }
 
         // 段名: 一律取 progressPoints[i].title
         public string BuildSplitLabel(int index)

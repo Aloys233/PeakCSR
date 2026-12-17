@@ -10,12 +10,14 @@ namespace PeakCSR
     // 口径统一: 全部字段都是"人数"语义, 一个 2 人房里的两个玩家算 2 人
     public class CsrQueueStats
     {
-        // 正在玩 PCSR 的总人数 (匹配中 + 激战中)
+        // 正在玩 PCSR 的总人数 (匹配中 + 激战中 + 观战中)
         public int OnlinePlayers;
         // 匹配中人数 (还在 lobby 等对手, 含自己)
         public int WaitingPlayers;
         // 激战中人数 (已开打/载图/倒计时的房内玩家, 含自己)
         public int ActivePlayers;
+        // 观战中人数 (只统计总数, 不细分赛制/天阶)
+        public int SpectatingPlayers;
 
         // ===== 分赛制人数 =====
         public int StdPlayers;
@@ -35,35 +37,37 @@ namespace PeakCSR
         private readonly Dictionary<int, int> _cellWaiting = new Dictionary<int, int>();
         private readonly Dictionary<int, int> _cellActive = new Dictionary<int, int>();
 
-        public static int CellKey(PcsrRuleFormat format, int ascent)
+        public static int CellKey(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             int fmt = AscentBounds.FormatIndex(format);
             if (fmt < 0) fmt = 0;
-            return fmt * 100 + RoomMagicCodec.EncodeAscent(ascent);
+            int ps = (int)Playstyles.Clamp(playstyle);
+            return ps * 1000 + fmt * 100 + RoomMagicCodec.EncodeAscent(ascent);
         }
 
-        public void SetCell(PcsrRuleFormat format, int ascent, int waiting, int active)
+        public void SetCell(PcsrRuleFormat format, int ascent, int waiting, int active,
+            PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
-            int key = CellKey(format, ascent);
+            int key = CellKey(format, ascent, playstyle);
             if (waiting > 0) _cellWaiting[key] = waiting; else _cellWaiting.Remove(key);
             if (active > 0) _cellActive[key] = active; else _cellActive.Remove(key);
         }
 
-        public int CellWaiting(PcsrRuleFormat format, int ascent)
+        public int CellWaiting(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             int v;
-            return _cellWaiting.TryGetValue(CellKey(format, ascent), out v) ? v : 0;
+            return _cellWaiting.TryGetValue(CellKey(format, ascent, playstyle), out v) ? v : 0;
         }
 
-        public int CellActive(PcsrRuleFormat format, int ascent)
+        public int CellActive(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             int v;
-            return _cellActive.TryGetValue(CellKey(format, ascent), out v) ? v : 0;
+            return _cellActive.TryGetValue(CellKey(format, ascent, playstyle), out v) ? v : 0;
         }
 
-        public int CellPlayers(PcsrRuleFormat format, int ascent)
+        public int CellPlayers(PcsrRuleFormat format, int ascent, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
-            return CellWaiting(format, ascent) + CellActive(format, ascent);
+            return CellWaiting(format, ascent, playstyle) + CellActive(format, ascent, playstyle);
         }
 
         public void ClearCells()
@@ -72,7 +76,30 @@ namespace PeakCSR
             _cellActive.Clear();
         }
 
-        // 某赛制下"有人"的天阶档位, 按天阶升序 (菜鸟新人 -1 排最前)
+        // 某赛制下"有人"的 (天阶, 玩法) 档位, 按天阶升序 (菜鸟新人 -1 排最前)
+        // 返回的列表带玩法维度, 面板天阶明细会分列显示标准与纯体术
+        public List<AscentsCell> OccupiedCells(PcsrRuleFormat format)
+        {
+            List<AscentsCell> list = new List<AscentsCell>();
+            int fmt = AscentBounds.FormatIndex(format);
+            if (fmt < 0) return list;
+            int min, max;
+            AscentBounds.GetRange(format, out min, out max);
+            for (int asc = min; asc <= max; asc++)
+            {
+                if (CellPlayers(format, asc, PcsrPlaystyle.Standard) > 0)
+                {
+                    list.Add(new AscentsCell { Ascent = asc, Playstyle = PcsrPlaystyle.Standard });
+                }
+                if (CellPlayers(format, asc, PcsrPlaystyle.PureBody) > 0)
+                {
+                    list.Add(new AscentsCell { Ascent = asc, Playstyle = PcsrPlaystyle.PureBody });
+                }
+            }
+            return list;
+        }
+
+        // 兼容旧调用: 标准玩法的有人档位
         public List<int> OccupiedAscents(PcsrRuleFormat format)
         {
             List<int> list = new List<int>();
@@ -82,7 +109,7 @@ namespace PeakCSR
             AscentBounds.GetRange(format, out min, out max);
             for (int asc = min; asc <= max; asc++)
             {
-                if (CellPlayers(format, asc) > 0) list.Add(asc);
+                if (CellPlayers(format, asc, PcsrPlaystyle.Standard) > 0) list.Add(asc);
             }
             return list;
         }
@@ -105,11 +132,19 @@ namespace PeakCSR
             OnlinePlayers = online;
             WaitingPlayers = waiting;
             ActivePlayers = active;
+            SpectatingPlayers = 0;
             StdPlayers = AscPlayers = SprPlayers = 0;
             StdWaiting = AscWaiting = SprWaiting = 0;
             StdActive = AscActive = SprActive = 0;
             ClearCells();
             FromCloud = false;
         }
+    }
+
+    // 天阶明细里的一格: 赛制 x 天阶 x 玩法
+    public struct AscentsCell
+    {
+        public int Ascent;
+        public PcsrPlaystyle Playstyle;
     }
 }

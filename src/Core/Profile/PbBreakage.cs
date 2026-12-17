@@ -11,6 +11,8 @@ namespace PeakCSR
     {
         // 哪一项 PB (整局 / 赛段 / 冲刺 / 天阶)
         public PbKey Key;
+        // 玩法维度: 纯体术与标准玩法各自独立台账, 展示时需标明出处
+        public PcsrPlaystyle Playstyle;
         // 旧成绩, 0 表示之前没有记录
         public long OldTimeMs;
         // 新成绩

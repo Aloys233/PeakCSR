@@ -117,10 +117,10 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   font-weight: 600;
   letter-spacing: 1.6px;
 }
-.tabs { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.tabs { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .tabs a {
   min-height: 44px;
-  padding: 10px 18px;
+  padding: 10px 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -252,7 +252,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   .brand-type { font-size: 25px; }
   .brand-type small { margin-top: 5px; }
   .theme-toggle { min-height: 36px; padding: 6px 11px; font-size: 11px; }
-  .tabs { order: 3; margin-left: 0; width: 100%; display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
+  .tabs { order: 3; margin-left: 0; width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
   .tabs a { padding: 8px 4px; font-size: 13px; }
   .site-main { padding: 18px 14px 40px; }
   .site-footer { padding-inline: 14px; }

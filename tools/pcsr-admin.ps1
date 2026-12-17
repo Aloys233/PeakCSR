@@ -15,13 +15,14 @@
 #   .\tools\pcsr-admin.ps1 -Action set-nickname -SteamId 7656119xxxxxxxxxx -Nickname "NewName"
 #   .\tools\pcsr-admin.ps1 -Action set-nickname -SteamId 7656119xxxxxxxxxx -ClearNickname
 #   .\tools\pcsr-admin.ps1 -Action list-pbs -SteamId 7656119xxxxxxxxxx
+#   .\tools\pcsr-admin.ps1 -Action set-pb -SteamId 7656119xxxxxxxxxx -Category 0 -SubKey 0 -TimeMs 1285814
 #   .\tools\pcsr-admin.ps1 -Action delete-pb -SteamId 7656119xxxxxxxxxx -Category 3 -SubKey 4
 #   .\tools\pcsr-admin.ps1 -Action reset
 #   .\tools\pcsr-admin.ps1 -Action wipe
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("recent", "void", "purge-non-pcsr", "set-elo", "set-nickname", "list-pbs", "delete-pb", "reset", "wipe")]
+    [ValidateSet("recent", "void", "purge-non-pcsr", "set-elo", "set-nickname", "list-pbs", "set-pb", "delete-pb", "reset", "wipe")]
     [string]$Action,
 
     # Worker root URL (official priority relay by default)
@@ -56,6 +57,16 @@ param(
     #   MESA (mesa biome) = biome index 4
     [int]$Category = -1,
     [int]$SubKey = -1,
+
+    # set-pb: overwrite one PB entry (bypasses "only if faster" guard)
+    [int]$Playstyle = 0,
+    [long]$TimeMs = 0,
+    [int]$LevelIndex = 0,
+    [int]$Ascent = 0,
+    [int]$Format = 0,
+    [long]$AchievedAt = 0,
+    [int]$Finishes = 0,
+    [long]$TotalMs = 0,
 
     # purge-non-pcsr: dry run by default; pass -Execute to actually void
     [switch]$Execute,
@@ -141,6 +152,25 @@ switch ($Action) {
         $payload.resetCooldown = -not $KeepCooldown
         $shown = $(if ($ClearNickname) { "(clear -> Steam name)" } else { $Nickname.Trim() })
         Write-Host ("WARNING: setting nickname of " + $SteamId.Trim() + " to " + $shown) -ForegroundColor Yellow
+    }
+    "set-pb" {
+        if ([string]::IsNullOrWhiteSpace($SteamId) -or $Category -lt 0 -or $SubKey -lt 0 -or $TimeMs -le 0) {
+            Write-Host "set-pb requires -SteamId, -Category, -SubKey and -TimeMs" -ForegroundColor Red
+            exit 1
+        }
+        $payload.steamId = $SteamId.Trim()
+        $payload.category = $Category
+        $payload.subKey = $SubKey
+        $payload.playstyle = $Playstyle
+        $payload.timeMs = $TimeMs
+        $payload.levelIndex = $LevelIndex
+        $payload.seed = $Seed
+        $payload.ascent = $Ascent
+        $payload.format = $Format
+        if ($AchievedAt -gt 0) { $payload.achievedAt = $AchievedAt }
+        if ($Finishes -gt 0) { $payload.finishes = $Finishes }
+        if ($TotalMs -gt 0) { $payload.totalMs = $TotalMs }
+        Write-Host ("WARNING: overwriting PB for " + $SteamId.Trim() + " category=" + $Category + " subKey=" + $SubKey + " -> " + $TimeMs + "ms") -ForegroundColor Yellow
     }
     "delete-pb" {
         if ([string]::IsNullOrWhiteSpace($SteamId) -or $Category -lt 0) {

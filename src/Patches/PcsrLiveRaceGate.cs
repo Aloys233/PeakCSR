@@ -40,12 +40,44 @@ namespace PeakCSR
             }
         }
 
+        // 本机在当前房里是否仍是活跃参赛者 (未完赛/未退赛, 也不是观战角色)
+        public static bool SelfIsActiveRacer()
+        {
+            try
+            {
+                RaceInfo race = CurrentRace;
+                if (race == null || race.Participants == null) return false;
+
+                for (int i = 0; i < race.Participants.Count; i++)
+                {
+                    RaceParticipant p = race.Participants[i];
+                    if (p == null || p.Removed) continue;
+                    if (!IsSelf(p)) continue;
+                    if (p.IsSpectator) return false;
+                    if (p.State == "finished" || p.State == "dnf" || p.State == "disconnected") return false;
+                    return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         // 本地处于"看别人"的状态 (纯观战 或 跑完后转观战)
         public static bool IsWatchingOthers()
         {
             try
             {
                 RaceService svc = RaceService.Instance;
+                RaceInfo race = svc != null ? svc.CurrentRace : CurrentRace;
+                // 没有当前房间: 任何观战标记都只能是上一局残留
+                if (race == null) return false;
+
+                // 本机仍在参赛: 观战标记一律视为脏数据, 由 SpectatorStateGuard 负责清理
+                if (SelfIsActiveRacer()) return false;
+
                 if (svc != null && svc.IsSpectator) return true;
                 SpectatorService spec = SpectatorService.Instance;
                 return spec != null && spec.Active;

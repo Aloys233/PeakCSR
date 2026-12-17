@@ -14,8 +14,8 @@ namespace PeakCSR
     public sealed class LocalReportArchive
     {
         private const int MaxEntries = 1000;
-        // v2 增补了 ELO 明细字段; 旧版按空归档重建, 反正 v1 里也没有明细可留
-        private const int CurrentVersion = 2;
+        // v2 增补了 ELO 明细字段; v3 增补止步比例 (fraction)
+        private const int CurrentVersion = 3;
         private const int MinSupportedVersion = 1;
         private const string FileName = "report_archive.json";
 
@@ -31,12 +31,17 @@ namespace PeakCSR
             [JsonProperty("ocum")] public long OppCumMs;
             [JsonProperty("oest")] public bool OppEstimated;
             [JsonProperty("oreach")] public bool OppReached;
+            // 未到达时的段内爬升比例: 不落盘回看就只能退化成"未到达"
+            [JsonProperty("myf")] public float MyFraction;
+            [JsonProperty("oppf")] public float OppFraction;
         }
 
         private sealed class ReportDto
         {
             [JsonProperty("code")] public string InviteCode;
             [JsonProperty("seed")] public int Seed;
+            // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知)
+            [JsonProperty("stype")] public int SeedType = -1;
             [JsonProperty("won")] public bool Won;
             [JsonProperty("void")] public bool IsVoid;
             [JsonProperty("reason")] public string Reason;
@@ -46,6 +51,8 @@ namespace PeakCSR
             [JsonProperty("biome")] public string BiomeLabel;
             [JsonProperty("asc")] public int Ascent;
             [JsonProperty("fmt")] public int Format;
+            // 玩法维度 (0 标准 / 1 纯体术); 历史重扫与回看都需要它
+            [JsonProperty("ps")] public int Playstyle;
             // 单群系冲刺的本局路线号
             [JsonProperty("rt")] public int Route;
             [JsonProperty("oldElo")] public int OldElo;
@@ -128,6 +135,7 @@ namespace PeakCSR
             {
                 InviteCode = data.InviteCode ?? "",
                 Seed = data.Seed,
+                SeedType = data.SeedType,
                 Won = data.IWon,
                 IsVoid = data.IsVoid,
                 Reason = data.Reason ?? "",
@@ -137,6 +145,7 @@ namespace PeakCSR
                 BiomeLabel = data.BiomeLabel ?? "",
                 Ascent = data.Ascent,
                 Format = (int)data.Format,
+                Playstyle = (int)data.Playstyle,
                 Route = data.Route,
                 OldElo = data.OldElo,
                 NewElo = data.NewElo,
@@ -176,7 +185,9 @@ namespace PeakCSR
                         OppSegMs = row.OppReached ? row.OppSegMs : 0L,
                         OppCumMs = row.OppReached ? row.OppMs : 0L,
                         OppEstimated = row.OppEstimated,
-                        OppReached = row.OppReached
+                        OppReached = row.OppReached,
+                        MyFraction = row.MyFraction,
+                        OppFraction = row.OppFraction
                     });
                 }
             }
@@ -223,8 +234,10 @@ namespace PeakCSR
                 LevelIndex = r.LevelIndex,
                 BiomeLabel = r.BiomeLabel ?? "",
                 Seed = r.Seed,
+                SeedType = r.SeedType,
                 Ascent = r.Ascent,
                 Format = (PcsrRuleFormat)r.Format,
+                Playstyle = Playstyles.FromInt(r.Playstyle),
                 Route = r.Route,
                 OldElo = r.OldElo,
                 NewElo = r.NewElo,
@@ -261,11 +274,13 @@ namespace PeakCSR
                         MySegMs = s.SegMs,
                         MyEstimated = s.Estimated,
                         MyReached = s.Reached,
+                        MyFraction = s.MyFraction,
                         // 对手半边
                         OppMs = s.OppCumMs,
                         OppSegMs = s.OppSegMs,
                         OppEstimated = s.OppEstimated,
                         OppReached = s.OppReached,
+                        OppFraction = s.OppFraction,
                         IsFinal = i == r.Splits.Count - 1
                     };
                     data.Splits.Add(row);

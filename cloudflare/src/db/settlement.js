@@ -32,6 +32,10 @@ export async function settleEloOnDb(
   now,
   winnerSplitsJson,
   loserSplitsJson,
+  playstyle = 0,
+  seedType = -1,
+  winnerEnteredNadir = false,
+  loserEnteredNadir = false,
 ) {
   const winPlayer = await getOrCreate(db, winnerId, winnerName, winnerSeedElo);
   const losePlayer = await getOrCreate(db, loserId, loserName, loserSeedElo);
@@ -47,6 +51,9 @@ export async function settleEloOnDb(
     winnerProgress,
     loserProgress,
     weights,
+    playstyle,
+    winnerEnteredNadir,
+    loserEnteredNadir,
   );
 
   const newWinElo = outcome.newWinElo;
@@ -75,9 +82,10 @@ export async function settleEloOnDb(
        (match_key, invite_code, seed, winner_steam_id, loser_steam_id, winner_delta, loser_delta,
         win_elo_before, win_elo_after, lose_elo_before, lose_elo_after,
         win_streak_before, lose_streak_before, win_best_streak_before,
-        level_index, ascent, format, route, duration_ms, winner_progress, loser_progress,
-        verify_method, is_void, settled_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        level_index, ascent, format, playstyle, route, duration_ms, winner_progress, loser_progress,
+        winner_entered_nadir, loser_entered_nadir,
+        verify_method, is_void, settled_at, seed_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .bind(
         key,
@@ -97,12 +105,16 @@ export async function settleEloOnDb(
         levelIndex,
         ascent,
         format,
+        playstyle,
         route,
         durationMs,
         winnerProgress,
         loserProgress,
+        winnerEnteredNadir ? 1 : 0,
+        loserEnteredNadir ? 1 : 0,
         verifyMethod,
         now,
+        seedType,
       ),
     db
       .prepare(
@@ -194,6 +206,10 @@ export async function recordVoidSettlement(
   opponentProgress,
   now,
   verifyMethod,
+  playstyle = 0,
+  seedType = -1,
+  reporterEnteredNadir = false,
+  opponentEnteredNadir = false,
 ) {
   // 作废局也要记录双方当时的 ELO, 否则历史面板会显示 0->0 这种无意义的分数
   // 连胜同样留底, 保持两条写入路径的列语义一致
@@ -216,9 +232,10 @@ export async function recordVoidSettlement(
      (match_key, invite_code, seed, winner_steam_id, loser_steam_id, winner_delta, loser_delta,
       win_elo_before, win_elo_after, lose_elo_before, lose_elo_after,
       win_streak_before, lose_streak_before,
-      level_index, ascent, format, route, duration_ms, winner_progress, loser_progress,
-      verify_method, is_void, settled_at)
-     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      level_index, ascent, format, playstyle, route, duration_ms, winner_progress, loser_progress,
+      winner_entered_nadir, loser_entered_nadir,
+      verify_method, is_void, settled_at, seed_type)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
     )
     .bind(
       key,
@@ -235,12 +252,16 @@ export async function recordVoidSettlement(
       levelIndex,
       ascent,
       format,
+      playstyle,
       route,
       durationMs,
       reporterProgress,
       opponentProgress,
+      reporterEnteredNadir ? 1 : 0,
+      opponentEnteredNadir ? 1 : 0,
       verifyMethod,
       now,
+      seedType,
     )
     .run();
 }

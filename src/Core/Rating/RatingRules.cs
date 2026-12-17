@@ -39,6 +39,10 @@ namespace PeakCSR
         {
             public double SprintScale;
             public double TenderfootScale;
+            // 强制天底赛制: 达到该天阶即要求进入天底
+            public int NadirRequiredAscent = 8;
+            // 未进入天底时把主山进度压缩到的入口值, 与 ProgressMonotonicPatch.NadirEntryProgress 同步
+            public double NadirEntryProgress = 0.83;
             // 胜方领先奖励满额值: 常规期与定级期同额, 不随赛制折减与天阶倍率缩放
             public FormatRange LeadBonus;
             // 领先幅度(进度差)达到该比例即拉满
@@ -86,10 +90,18 @@ namespace PeakCSR
             public double VanillaWeight;
         }
 
+        // 玩法维度倍率 (纯体术 1.25x 只作用于基础分权重, 不影响保底/进度补偿)
+        public sealed class PlaystyleMultipliersSection
+        {
+            public double Standard = 1.0;
+            public double PureBody = 1.25;
+        }
+
         public EloSection Elo;
         public double[] AscentMultipliers;
         public double TenderfootMultiplier;
         public double BiomeSprintFactor;
+        public PlaystyleMultipliersSection PlaystyleMultipliers;
         // 单群系顶峰收尾路线 (route >= 4, 火山/雾沼) 的额外倍率
         public double BiomeSprintSummitRouteFactor;
         public int PlacementMatches;

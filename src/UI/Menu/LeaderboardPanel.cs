@@ -44,7 +44,6 @@ namespace PeakCSR
         private TextMeshProUGUI _lblMeta;
         // 三座领奖台各自一个容器, 显隐整块切换
         private readonly GameObject[] _podiumRoots = new GameObject[3];
-        private readonly Image[] _podiumCaps = new Image[3];
         private readonly TextMeshProUGUI[] _podiumRanks = new TextMeshProUGUI[3];
         private readonly TextMeshProUGUI[] _podiumNames = new TextMeshProUGUI[3];
         private readonly TextMeshProUGUI[] _podiumElos = new TextMeshProUGUI[3];
@@ -106,12 +105,6 @@ namespace PeakCSR
                 rankRt.offsetMax = Vector2.zero;
                 _podiumRanks[i].margin = Vector4.zero;
 
-                // 自己的台阶顶端加一条白边, 一眼看出哪座是我
-                Image cap = PeakWindowStyle.CreateSurface(rootRt, "Cap", PeakWindowStyle.TextOnBar, 6);
-                NativeUiFactory.Place((RectTransform)cap.transform, 0f, stepTop, StepW, 4f);
-                cap.gameObject.SetActive(false);
-                _podiumCaps[i] = cap;
-
                 _podiumNames[i] = UiKit.CreateText(rootRt, "Name", "", 15f, PeakWindowStyle.TextPrimary,
                     0f, stepTop - NameDrop, StepW, 22f);
                 _podiumNames[i].alignment = TextAlignmentOptions.Center;
@@ -155,10 +148,23 @@ namespace PeakCSR
         {
             float btnY = PodiumY + PodiumH + 10f;
             float btnH = Mathf.Max(40f, h - btnY - 18f);
+            float gap = 10f;
+            float halfW = (inner - gap) / 2f;
             Button openBtn = PeakWindowStyle.CreatePill(Box, "BtnFullBoard", CsrLoc.T("win.board.open_full"),
-                BoxPad, btnY, inner, btnH, 20f);
+                BoxPad, btnY, halfW, btnH, 19f);
             openBtn.onClick.AddListener(new UnityAction(OnOpenFullClicked));
             LocalizedTextBinder.BindPill(openBtn, "win.board.open_full");
+
+            Button pbBtn = PeakWindowStyle.CreatePill(Box, "BtnPbBoard", CsrLoc.T("win.board.open_pb"),
+                BoxPad + halfW + gap, btnY, halfW, btnH, 19f);
+            pbBtn.onClick.AddListener(new UnityAction(OnOpenPbClicked));
+            LocalizedTextBinder.BindPill(pbBtn, "win.board.open_pb");
+        }
+
+        private void OnOpenPbClicked()
+        {
+            if (!ClickGuard.Allow("board.refresh", 3f)) return;
+            PbBoardView.ShowWindow();
         }
 
         private void OnPodiumClicked(int index)
@@ -226,11 +232,6 @@ namespace PeakCSR
                     bool isMe = !string.IsNullOrEmpty(mySteamId) && e.SteamId == mySteamId;
                     string meTag = isMe ? CsrLoc.T("win.board.you_tag") : "";
                     string shownName = UiKit.FitText(_podiumNames[i], name, meTag.Length * 2.4f);
-
-                    if (_podiumCaps[i] != null && _podiumCaps[i].gameObject.activeSelf != isMe)
-                    {
-                        _podiumCaps[i].gameObject.SetActive(isMe);
-                    }
 
                     _podiumRanks[i].text = "#" + (i + 1);
                     _podiumNames[i].text = PcsrColors.Wrap(tierHex, shownName) + meTag;

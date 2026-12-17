@@ -70,11 +70,15 @@ namespace PeakCSR
         public int LevelIndex;
         public string BiomeLabel = "";
         public int Seed;
+        // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知)
+        public int SeedType = -1;
         public int Ascent;
         // 单群系冲刺的本局路线号 (1 起, 0 = 全山)
         // 冲刺局的群系归属靠它反查地图签名串, 不能取签名首字符
         public int Route;
         public PcsrRuleFormat Format;
+        // 玩法维度: PB 台账按玩法独立统计, 战报与云端同步同样携带
+        public PcsrPlaystyle Playstyle;
         public int OldElo;
         public int NewElo;
         public int TotalDelta;
@@ -95,6 +99,9 @@ namespace PeakCSR
         public int MinWinDelta;
         public float MyProgress;
         public float OppProgress;
+        // 强制天底局: 双方是否进入过天底 (ELO 进度补偿维度)
+        public bool SelfEnteredNadir;
+        public bool OppEnteredNadir;
         public double ModeMultiplier = 1.0;
         public bool IsPlacement;
         public string OldTier = "";

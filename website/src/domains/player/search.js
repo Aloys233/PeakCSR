@@ -1,5 +1,6 @@
-import { integer, record } from "../../core/format.js";
-import { esc, icon, playerName } from "../../core/dom.js";
+import { integer, modeWinRate, record } from "../../core/format.js";
+import { esc, flag, icon } from "../../core/dom.js";
+import { displayName, tierInfo } from "../../core/game.js";
 
 export function searchPanel() {
   return `<section class="search-panel notice-sheet" aria-labelledby="player-search-title">
@@ -7,18 +8,24 @@ export function searchPanel() {
     <div class="perforation" aria-hidden="true"></div>
     <div class="search-body">
       <form class="search-form" id="player-search" novalidate>
-        <div class="search-field">${icon("search")}<input id="player-query" name="q" type="search" minlength="2" maxlength="80" placeholder="输入玩家名，至少 2 个字符" autocomplete="off" aria-describedby="search-hint" required></div>
+        <div class="search-field">${icon("search")}<input id="player-query" name="q" type="search" minlength="2" maxlength="32" placeholder="输入 PCSR 昵称或 Steam 名，至少 2 个字符" autocomplete="off" aria-describedby="search-hint" required></div>
         <button class="button button-primary" type="submit">搜索玩家 ${icon("arrow")}</button>
       </form>
-      <p class="form-hint" id="search-hint">支持中英文玩家名模糊搜索，按 Enter 直接查找。</p>
+      <p class="form-hint" id="search-hint">支持 PCSR 昵称与 Steam 名模糊搜索，按 Enter 直接查找。</p>
       <p class="field-error" id="search-error" role="alert" hidden></p>
     </div>
   </section>`;
 }
 
 export function searchResults(entries) {
-  return entries.map((player) => `<a class="search-result" href="#/player/${encodeURIComponent(player.steam_id)}">
-    <div><div class="search-result-name">${esc(playerName(player))}</div><div class="search-result-meta">${esc(record(player))} · 最高纪录 ${integer(player.peak_elo)}</div></div>
-    <div class="search-result-elo">${integer(player.elo)}<small>CURRENT ELO</small></div>
-  </a>`).join("");
+  return entries.map((player) => {
+    const tier = tierInfo(player.tier);
+    return `<a class="search-result" href="#/player/${encodeURIComponent(player.steam_id)}" style="--tier:${tier.hex}">
+      <div class="search-result-main">
+        <div class="search-result-name">${flag(player.country)} ${esc(displayName(player))}</div>
+        <div class="search-result-meta"><span class="tier-chip" style="color:${tier.hex}">${esc(tier.name)}</span> · ${esc(record(player))} · 胜率 ${modeWinRate(player.wins, player.losses)}% · 最高纪录 ${integer(player.peak_elo)}</div>
+      </div>
+      <div class="search-result-elo" style="color:${tier.hex}">${integer(player.elo)}<small>CURRENT ELO</small></div>
+    </a>`;
+  }).join("");
 }

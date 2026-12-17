@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using Photon.Pun;
+using RankedPeak.Seeds;
 using RankedPeak.Services;
 using RankedPeak.Timer;
 using UnityEngine;
@@ -24,12 +25,15 @@ namespace PeakCSR.Practice
     {
         // 从发起离线到计时器就绪的最长等待; 超时视为启动失败
         private const float ReadyTimeoutSeconds = 120f;
+        // 启动忙态总看门狗: 协程丢失/卡死时自恢复, 避免永久 busy 挡死后续练习
+        private const float BusyTimeoutSeconds = 180f;
 
         private readonly MonoBehaviour _host;
         private PracticeRuleset _ruleset;
         private Action _onLevelEntered;
         private Action<string> _onFailed;
         private bool _busy;
+        private float _busySince = -1f;
 
         // 启动代际: 每个协程只认自己启动时的代际, 代际不匹配就退出, 避免两个启动流程并存抢着载机场
         private int _generation;
@@ -39,7 +43,19 @@ namespace PeakCSR.Practice
             _host = coroutineHost;
         }
 
-        public bool IsBusy { get { return _busy; } }
+        public bool IsBusy
+        {
+            get
+            {
+                if (_busy && _busySince > 0f
+                    && Time.realtimeSinceStartup - _busySince > BusyTimeoutSeconds)
+                {
+                    PcsrLog.LogWarning("[PeakCSR] 练习启动器忙态超时未回调，强制解锁并作废本次启动。");
+                    Abort();
+                }
+                return _busy;
+            }
+        }
 
         public bool Launch(PracticeRuleset ruleset, Action onLevelEntered, Action<string> onFailed)
         {
@@ -54,6 +70,7 @@ namespace PeakCSR.Practice
             _onLevelEntered = onLevelEntered;
             _onFailed = onFailed;
             _busy = true;
+            _busySince = Time.realtimeSinceStartup;
             int gen = ++_generation;
 
             try
@@ -64,6 +81,7 @@ namespace PeakCSR.Practice
             catch (Exception ex)
             {
                 _busy = false;
+                _busySince = -1f;
                 PcsrLog.LogWarning("[PeakCSR] 启动离线练习局失败: " + ex.Message);
                 if (_onFailed != null) _onFailed(ex.Message);
                 return false;
@@ -75,6 +93,7 @@ namespace PeakCSR.Practice
         public void Abort()
         {
             _generation++;
+            _busySince = -1f;
             if (!_busy) return;
             _busy = false;
             _onLevelEntered = null;
@@ -134,7 +153,7 @@ namespace PeakCSR.Practice
             PhotonNetwork.OfflineMode = true;
             // OfflineMode 已就位后再释放: 此刻主菜单的条件里 !OfflineMode 不成立, 不会误弹
             PracticePhotonGuard.ReleaseDisconnectModal(suppressModal);
-            PracticeRunFlag.Engage();
+            PracticeRunFlag.Engage(_ruleset.Playstyle);
 
             // 2. 把练习模式赛制套进 RunSettings (难度 / 单群系路线)
             try { RunConfigService.ApplyCustomRun(_ruleset.Ascent, _ruleset.Route); }
@@ -182,8 +201,24 @@ namespace PeakCSR.Practice
             yield return null;
             if (!IsCurrent(gen)) yield break;
 
-            // 5. 现在 NextLevelService 已就绪, 地图槽位可校验, 登记计时才生效
-            PracticeRunGate.Arm(ResolveCurrentLevelIndex());
+            // 5. 随机地图槽位与种子 (与排位建房同口径), 再登记计时
+            int practiceLevelIndex = RollPracticeLevelIndex();
+            int practiceSeed = RollPracticeSeed();
+            try
+            {
+                if (practiceLevelIndex >= 0)
+                {
+                    RankedGameLauncher.ForceLevelIndex(practiceLevelIndex);
+                }
+                SeedService.Instance?.SetOverrideSeed(practiceSeed);
+                PcsrLog.LogInfo("[PeakCSR] 练习局随机地图/种子: 槽位 " + practiceLevelIndex
+                    + " (" + MapCatalog.GetSceneName(practiceLevelIndex) + "), 种子 " + practiceSeed);
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 应用练习局随机地图/种子失败 (继续): " + ex.Message);
+            }
+            PracticeRunGate.Arm(practiceLevelIndex >= 0 ? practiceLevelIndex : ResolveCurrentLevelIndex());
 
             PcsrLog.LogInfo("[PeakCSR] 机场就绪, 通过登机口开始单人登机...");
             bool started = false;
@@ -220,6 +255,7 @@ namespace PeakCSR.Practice
                 if (IsTimerReady())
                 {
                     _busy = false;
+                    _busySince = -1f;
                     PcsrLog.LogInfo("[PeakCSR] 练习局已就绪, 开始计时。");
                     Action done = _onLevelEntered;
                     _onLevelEntered = null;
@@ -231,6 +267,47 @@ namespace PeakCSR.Practice
             }
 
             Fail(CsrLoc.T("practice.err.map_ready_timeout"), gen);
+        }
+
+        // 与排位建房一致: 从真实地图槽位中随机选一张
+        private static int RollPracticeLevelIndex()
+        {
+            try
+            {
+                MatchCoordinator mc = MatchCoordinator.Instance;
+                if (mc != null && mc.Gateway != null)
+                {
+                    int picked = mc.Gateway.PickRandomAuthenticLevel(-1);
+                    if (picked >= 0) return picked;
+                }
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 网关随机地图失败, 退回本地随机: " + ex.Message);
+            }
+            try
+            {
+                int slots = MapCatalog.SlotCount;
+                if (slots <= 0) return -1;
+                System.Random rng = new System.Random(Guid.NewGuid().GetHashCode());
+                for (int attempt = 0; attempt < 30; attempt++)
+                {
+                    int candidate = rng.Next(0, slots);
+                    if (MapCatalog.IsSlotAuthentic(candidate)) return candidate;
+                }
+                return MapCatalog.CurrentLevelIndex;
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        // 与排位建房一致: 9 位随机种子
+        private static int RollPracticeSeed()
+        {
+            System.Random rng = new System.Random(Guid.NewGuid().GetHashCode());
+            return rng.Next(100000000, 999999999);
         }
 
         // 读取当前将要用到的地图槽位索引, 供 RunGate 做真实性校验
@@ -310,6 +387,7 @@ namespace PeakCSR.Practice
         {
             if (gen >= 0 && !IsCurrent(gen)) return;
             _busy = false;
+            _busySince = -1f;
             PcsrLog.LogWarning("[PeakCSR] 启动练习局失败: " + reason);
             PracticeRunFlag.Release();
             PracticeRunGate.Disarm();

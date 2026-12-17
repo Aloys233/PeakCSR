@@ -99,6 +99,8 @@ namespace PeakCSR
 
         // 终段槽位索引, -1 表示尚未登记
         public int FinalBoundaryIndex { get { return _finalBoundaryIndex; } }
+        // 终段之前那一段的边界索引 (天底局=主山最后一段), -1 表示不存在
+        public int PreFinalBoundaryIndex { get { return _preFinalBoundaryIndex; } }
         public string FinalSegmentKey { get { return _finalSegmentKey; } }
 
         // 把"进度点推出的完成槽位"钳到合法范围

@@ -83,19 +83,20 @@
 
 **不直接修改倍率的原因**：`Collide` 方法同时承担伤害计算、状态施加、附加撞击修正、冷却协程与事件广播等职责，为单个分支改写需要 Transpiler 整个方法，风险远高于收益。而该特征的成因已在 2.2 被掐断，此处只需留证。
 
-### 2.4 丢弃：补齐已有的时间窗守卫
+### 2.4 丢弃：补齐消耗流程的守卫
 
-拦截 `CharacterItems.DoDropping`。在原有 `progress > 0f` 之外，追加 `consuming` 与 `lastFinishedCast + 0.1f > Time.time` 两个条件。命中时不建立丢弃状态，不发任何 RPC，记一条 `ReportHard("drop_during_consume")`。
+拦截 `CharacterItems.DoDropping`。在原有 `progress > 0f` 之外，追加 `consuming` 条件。`ConsumeDelayed` 在 `FinishCastPrimary` 同帧同步把 `consuming` 置真，这一步已覆盖真正的复制竞态。命中且道具未耗尽时不建立丢弃状态，不发任何 RPC，记一条 `ReportHard("drop_during_consume")`。
+
+**已耗尽道具豁免**：`ItemUses` 有数据且 `<= 0` 的道具（用完最后一发的救援钩爪、空燃料提灯等）允许以 0 次数存在。`ConsumeDelayed` 是本体清理流程自己调起的，复制出来也只是无使用价值的空壳，不构成复制漏洞。这类丢弃直接放行，只记一条 `ReportSoft("drop_during_consume_depleted")` 供复核。
 
 | 环节 | 改动前 | 改动后 |
 | --- | --- | --- |
 | 读条中途丢弃 | 被 `progress > 0f` 拦住 | **不变**，仍被拦住 |
-| 读条完成瞬间丢弃 | 放行，可复制 | 吞掉这次输入 |
-| 读条完成后 0.1 秒丢弃 | 可丢弃 | 可丢弃，**不变** |
+| 消耗流程中丢弃（未耗尽） | 放行，可复制 | 吞掉这次输入，记硬证据 |
+| 已耗尽道具清理中丢弃 | 放行 | 放行，仅记观察 |
+| 读条完成后 0.1 秒丢弃（非消耗道具） | 可丢弃 | 可丢弃，**不变** |
 | 普通道具丢弃 | 正常 | 正常，不满足任何新条件 |
 | 投掷蓄力与抛出 | 正常 | 正常 |
-
-0.1 秒沿用原版本体在切换路径上的口径。拦截必须挂松手帧——`DoDropping` 在按下帧只置 `pressedDrop = true`，真正执行丢弃是松手帧。锁链不走 `Consume`，但 `FinishCastPrimary` 同样写入 `lastFinishedCast`，仍被覆盖。
 
 **配套的两层**（同属本漏洞，一并说明）：本地拦截在作弊者自己机器上，删掉即绕过，因此补两层留证。
 

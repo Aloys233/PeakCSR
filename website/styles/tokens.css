@@ -68,11 +68,46 @@
   --table-head-border: rgba(255, 255, 255, .08);
   --table-head-ink: #dce5ff;
   --row-hover-bg: rgba(29, 35, 55, .35);
-  --pill-won-bg: rgba(74, 222, 128, .1);
-  --pill-lost-bg: rgba(255, 107, 92, .1);
+  --pill-won-bg: rgba(74, 222, 128, .12);
+  --pill-lost-bg: rgba(255, 107, 92, .12);
+  --tag-bg: rgba(255, 255, 255, .03);
+  --tag-format-border: rgba(91, 128, 240, .4);
+  --tag-format-ink: #c2d1ff;
+  --tag-format-bg: rgba(61, 99, 214, .16);
+  --tag-pure-border: rgba(255, 154, 69, .5);
+  --tag-pure-bg: rgba(255, 122, 15, .12);
+  --tag-warn-border: rgba(242, 183, 5, .45);
+  --tag-warn-bg: rgba(242, 183, 5, .1);
+  --duel-card-bg: rgba(19, 24, 40, .62);
+  --podium-hover-shadow: 0 18px 38px rgba(0, 0, 0, .36);
+  --subtable-head-bg: rgba(61, 99, 214, .16);
+  --rule-notes-bg: rgba(29, 35, 55, .4);
+  --winrate-loss-bg: rgba(255, 107, 92, .35);
+  --history-win-edge: rgba(74, 222, 128, .5);
+  --history-loss-edge: rgba(255, 107, 92, .5);
+  --history-void-edge: rgba(154, 161, 181, .4);
   --empty-bg: rgba(19, 24, 40, .5);
   --error-border: rgba(255, 107, 92, .35);
   --shimmer-color: rgba(238, 240, 246, .055);
+
+  /* Tier & biome colors (dark) */
+  --tier-sherpa: #C084FC;
+  --tier-alpinist: #55FFFF;
+  --tier-climber: #55FF55;
+  --tier-hiker: #FFAA00;
+  --tier-scout: #FFFFFF;
+  --tier-tenderfoot: #AAAAAA;
+  --biome-0: #F2C14E;
+  --biome-1: #3FB56B;
+  --biome-2: #9B6B4F;
+  --biome-3: #8ECAE6;
+  --biome-4: #E07A3F;
+  --biome-5: #D7263D;
+  --biome-6: #9D3031;
+  --biome-7: #7B5EA7;
+  --biome-8: #8590A7;
+  --biome-9: #5B80F0;
+  --biome-10: #889FF5;
 
   /* Hero & charts (dark) */
   --hero-border: rgba(238, 240, 246, .12);
@@ -178,9 +213,44 @@
   --row-hover-bg: rgba(235, 240, 248, .65);
   --pill-won-bg: rgba(21, 128, 61, .11);
   --pill-lost-bg: rgba(220, 38, 38, .1);
+  --tag-bg: rgba(18, 26, 47, .04);
+  --tag-format-border: rgba(47, 87, 203, .3);
+  --tag-format-ink: #274bb6;
+  --tag-format-bg: rgba(47, 87, 203, .1);
+  --tag-pure-border: rgba(232, 98, 0, .38);
+  --tag-pure-bg: rgba(232, 98, 0, .1);
+  --tag-warn-border: rgba(180, 120, 0, .38);
+  --tag-warn-bg: rgba(217, 146, 0, .12);
+  --duel-card-bg: #ffffff;
+  --podium-hover-shadow: 0 14px 30px rgba(18, 26, 47, .12);
+  --subtable-head-bg: rgba(47, 87, 203, .09);
+  --rule-notes-bg: rgba(235, 240, 248, .75);
+  --winrate-loss-bg: rgba(220, 38, 38, .28);
+  --history-win-edge: rgba(21, 128, 61, .55);
+  --history-loss-edge: rgba(220, 38, 38, .55);
+  --history-void-edge: rgba(107, 120, 146, .45);
   --empty-bg: rgba(255, 255, 255, .75);
   --error-border: rgba(220, 38, 38, .35);
   --shimmer-color: rgba(18, 26, 47, .055);
+
+  /* Tier & biome colors (light — high contrast on white/paper) */
+  --tier-sherpa: #7e22ce;
+  --tier-alpinist: #0284c7;
+  --tier-climber: #15803d;
+  --tier-hiker: #c26a00;
+  --tier-scout: #334155;
+  --tier-tenderfoot: #64748b;
+  --biome-0: #b78103;
+  --biome-1: #1f8a4c;
+  --biome-2: #7c4f35;
+  --biome-3: #1d7ca6;
+  --biome-4: #c45b1d;
+  --biome-5: #be1e33;
+  --biome-6: #8c2627;
+  --biome-7: #62468f;
+  --biome-8: #536079;
+  --biome-9: #2f57cb;
+  --biome-10: #4c64cc;
 
   /* Hero & charts (light) */
   --hero-border: rgba(18, 26, 47, .12);

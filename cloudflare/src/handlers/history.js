@@ -15,7 +15,7 @@ export async function handleHistory(url, env) {
     `SELECT s.match_key, s.invite_code, s.seed, s.winner_steam_id, s.loser_steam_id,
             s.winner_delta, s.loser_delta, s.win_elo_before, s.win_elo_after,
             s.lose_elo_before, s.lose_elo_after,
-            s.level_index, s.ascent, s.format, s.route, s.duration_ms,
+            s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type, s.duration_ms,
             s.winner_progress, s.loser_progress, s.verify_method, s.is_void, s.settled_at,
             wp.nickname AS winner_nickname, wp.player_name AS winner_name,
             lp.nickname AS loser_nickname, lp.player_name AS loser_name
@@ -57,7 +57,9 @@ export async function handleHistory(url, env) {
       levelIndex: r.level_index,
       ascent: r.ascent,
       format: r.format,
+      playstyle: r.playstyle || 0,
       route: r.route || 0,
+      seedType: r.seed_type === undefined || r.seed_type === null ? -1 : r.seed_type,
       durationMs: r.duration_ms,
       myProgress: isWinner ? r.winner_progress : r.loser_progress,
       oppProgress: isWinner ? r.loser_progress : r.winner_progress,

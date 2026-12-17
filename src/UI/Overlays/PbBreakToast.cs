@@ -129,20 +129,20 @@ namespace PeakCSR
             _instance = go.AddComponent<PbBreakToast>();
         }
 
-        // 开发者面板用: 播放一条指定类别的样例突破, 纯只读
+        // 开发者面板用: 播放一条指定类别/玩法的样例突破, 纯只读
         // 不读不写台账 / 不触发上传 / 不给音效外的任何副作用, 专门用来验证排版与字形
-        // 四类样例各自带真实形状的文案: 全山 h:mm:ss.fff / 天阶 N / 冲刺·群系 / 赛段·群系
-        public static void ShowPreview(PbCategory category)
+        public static void ShowPreview(PbCategory category, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             Ensure();
             if (_instance == null) return;
-            _instance.Enqueue(new List<PbBreakage>(1) { BuildPreview(category) }, 0f);
+            _instance.Enqueue(new List<PbBreakage>(1) { BuildPreview(category, playstyle) }, 0f);
         }
 
-        private static PbBreakage BuildPreview(PbCategory category)
+        private static PbBreakage BuildPreview(PbCategory category, PcsrPlaystyle playstyle)
         {
             PbBreakage item = new PbBreakage
             {
+                Playstyle = playstyle,
                 // 旧值必须大于新值, IsImprovement 才会放行, 才会显示提升量
                 OldTimeMs = 9452000L,
                 NewTimeMs = 9422675L,
@@ -152,26 +152,26 @@ namespace PeakCSR
             switch (category)
             {
                 case PbCategory.Ascent:
-                    item.Key = PbKey.Ascent(7);
+                    item.Key = PbKey.AscentFor(7, playstyle);
                     item.Ascent = 7;
                     // 天阶用时通常不足一小时, 走 mm:ss.fff
                     item.OldTimeMs = 1945300L;
                     item.NewTimeMs = 1938240L;
                     break;
                 case PbCategory.SprintBiome:
-                    item.Key = PbKey.SprintBiome(2);
+                    item.Key = PbKey.SprintBiomeFor(2, playstyle);
                     item.BiomeIndex = 2;
                     item.OldTimeMs = 612400L;
                     item.NewTimeMs = 608910L;
                     break;
                 case PbCategory.BiomeSegment:
-                    item.Key = PbKey.BiomeSegment(4);
+                    item.Key = PbKey.BiomeSegmentFor(4, playstyle);
                     item.BiomeIndex = 4;
                     item.OldTimeMs = 1184300L;
                     item.NewTimeMs = 1172960L;
                     break;
                 default:
-                    item.Key = PbKey.AllPeak;
+                    item.Key = PbKey.AllPeakFor(playstyle);
                     break;
             }
             return item;
@@ -556,7 +556,7 @@ namespace PeakCSR
                 TextLeft - 2f, 66f, _leftColumnWidth, 40f);
             _nameLabel.alignment = TextAlignmentOptions.Left;
             _nameLabel.fontStyle = FontStyles.Normal;
-            _nameLabel.richText = false;
+            _nameLabel.richText = true;
             _nameLabel.overflowMode = TextOverflowModes.Overflow;
             _nameLabel.textWrappingMode = TextWrappingModes.NoWrap;
             _nameLabel.margin = Vector4.zero;
@@ -593,14 +593,55 @@ namespace PeakCSR
 
         private void ApplyText(PbBreakage item)
         {
-            SetFittedText(_titleLabel, CsrLoc.T("toast.pb.title"));
-            SetFittedText(_nameLabel, DescribeKey(item.Key, item.BiomeIndex, item.Ascent));
+            bool pureBody = item.Key.Playstyle == PcsrPlaystyle.PureBody;
+            SetFittedText(_titleLabel, CsrLoc.T(pureBody ? "toast.pb.title.purebody" : "toast.pb.title"));
+
+            // 群系名用色卡着色; 测宽与截断必须基于去标签后的纯文本
+            string plainName = DescribeKey(item.Key, item.BiomeIndex, item.Ascent, true);
+            string coloredName = DescribeKey(item.Key, item.BiomeIndex, item.Ascent, false);
+            if (pureBody)
+            {
+                plainName = CsrLoc.T("toast.pb.purebody", plainName);
+                coloredName = CsrLoc.T("toast.pb.purebody", coloredName);
+            }
+            SetFittedRichText(_nameLabel, plainName, coloredName);
+
             if (_valueLabel != null)
             {
                 string time = PcsrColors.WrapNum(HexOf(TimeColor), CsrFormat.FormatClockMs(item.NewTimeMs));
                 string gain = PcsrColors.Wrap(HexOf(GainColor), "▲ -" + CsrFormat.FormatClockMs(item.GainMs));
                 _valueLabel.text = time + _colValueGain + gain;
             }
+        }
+
+        // 富文本版测宽: 先按纯文本判断是否放得下, 放得下才套颜色标签,
+        // 放不下就在纯文本上二分截断, 避免把标签截断成半截导致花屏
+        private static void SetFittedRichText(TMP_Text label, string plain, string colored)
+        {
+            if (label == null) return;
+            string safePlain = plain ?? "";
+            if (safePlain.Length == 0)
+            {
+                label.text = "";
+                return;
+            }
+            float width = label.rectTransform.sizeDelta.x - 2f;
+            if (width <= 0f || label.GetPreferredValues(safePlain, 0f, 0f).x <= width)
+            {
+                label.text = colored ?? safePlain;
+                return;
+            }
+
+            int low = 0;
+            int high = safePlain.Length;
+            while (low < high)
+            {
+                int mid = (low + high + 1) / 2;
+                string candidate = safePlain.Substring(0, mid) + "…";
+                if (label.GetPreferredValues(candidate, 0f, 0f).x <= width) low = mid;
+                else high = mid - 1;
+            }
+            label.text = safePlain.Substring(0, low) + "…";
         }
 
         // 用 TMP 实际字宽截断, 保留省略号且避开 Ellipsis 的空网格问题
@@ -627,7 +668,8 @@ namespace PeakCSR
         }
 
         // "全山标准" / "天阶 7" / "冲刺 · 雨林" / "赛段 · 雨林"
-        private static string DescribeKey(PbKey key, int biomeIndex, int ascent)
+        // plain = true 返回去标签纯文本 (用于测宽/截断), false 返回带群系色卡的富文本
+        private static string DescribeKey(PbKey key, int biomeIndex, int ascent, bool plain)
         {
             bool zh = CsrLoc.Current == CsrLanguage.ZhCn;
             switch (key.Category)
@@ -637,22 +679,22 @@ namespace PeakCSR
                 case PbCategory.Ascent:
                     return CsrLoc.T("toast.pb.ascent", ascent);
                 case PbCategory.SprintBiome:
-                    return CsrLoc.T("toast.pb.sprint", BiomeName(biomeIndex, zh));
+                    return CsrLoc.T("toast.pb.sprint", BiomeName(biomeIndex, zh, plain));
                 case PbCategory.BiomeSegment:
-                    return CsrLoc.T("toast.pb.segment", BiomeName(biomeIndex, zh));
+                    return CsrLoc.T("toast.pb.segment", BiomeName(biomeIndex, zh, plain));
                 default:
                     return key.ToString();
             }
         }
 
-        private static string BiomeName(int biomeIndex, bool zh)
+        private static string BiomeName(int biomeIndex, bool zh, bool plain)
         {
             try
             {
                 if (biomeIndex >= 0 && biomeIndex < PcsrBiomes.All.Length)
                 {
-                    PcsrBiomes.Biome bio = PcsrBiomes.All[biomeIndex];
-                    return zh ? bio.Zh : bio.En;
+                    if (plain) return PcsrBiomes.Label(biomeIndex, zh);
+                    return PcsrBiomes.ColoredLabel(biomeIndex, zh);
                 }
             }
             catch

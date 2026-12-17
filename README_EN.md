@@ -87,7 +87,7 @@ Built upon the rock-solid `Live Race` infrastructure, `PeakCSR (PCSR)` deeply in
 
 ### 🔍 Smart 1v1 Matchmaking & Room Magic Contract
 
-- **Dedicated Magic Isolation**: Encodes the `Format + Ascent Level (-1 ~ 8) + Rated/Unrated flag` into the room's `AutoEndMs` magic number (`30000` ~ `30059`). This naturally isolates PCSR ranked rooms from vanilla casual lobbies and automatically prefixes PCSR rooms with a distinct `[PCSR 1v1]` tag in the lobby browser.
+- **Dedicated Magic Isolation**: Encodes the `Playstyle + Format + Ascent Level (-1 ~ 8) + Rated/Unrated flag` into the room's `AutoEndMs` magic number (new base `150000`). This naturally isolates PCSR ranked rooms from vanilla casual lobbies, gives each playstyle its own matchmaking pool, and automatically prefixes PCSR rooms with a distinct `[PCSR 1v1]` tag in the lobby browser.
 - **Automatic Dual-Lobby Convergence**: When two players queuing for the same ruleset create waiting lobbies almost simultaneously, the matchmaker detects the rival room after a brief minimum room age, abandons the newer empty lobby, and seamlessly migrates both players into a single room—eliminating the deadlock of two players waiting in separate lobbies.
 - **Real-Time Protocol Handshake (`SYN / ACK / PING`)**: Upon joining a room, both clients automatically exchange SteamIDs, cloud-authoritative ELOs, rated flags, protocol versions, and mod SemVer versions over the live channel. Periodic `PING` heartbeats are maintained throughout the match to detect stale "ghost lobbies" and half-open connections.
 - **Live Queue Telemetry Panel**: An independent 8-second heartbeat refreshes global online player counts, displaying waiting players, active players in matches, and visual ratio bars across all three core formats (`Standard All-Peak / Hardcore Ascent / Biome Sprint`).
@@ -103,13 +103,23 @@ Built upon the rock-solid `Live Race` infrastructure, `PeakCSR (PCSR)` deeply in
 
 Both the C# client and the Cloudflare Worker backend share a single source of truth ([`shared/rating-rules.json`](shared/rating-rules.json:1)), ensuring local ELO estimates and cloud-authoritative settlements match to the exact point.
 
-### 🏁 Three Core Formats & Difficulty Multipliers
+### 🏁 Three Core Formats, Playstyles & Difficulty Multipliers
 
 | Format Name | Enum Identifier | Description | Base Mode Factor |
 | --- | --- | --- | --- |
 | **Standard All-Peak** | `StandardAllPeak` | Full-mountain standard speedrun from Shore all the way to the Peak | `1.00x` (`0.75x` on `Tenderfoot`) |
 | **Hardcore Ascent** | `HardcoreAscent4` | Full-mountain climb under high Ascent modifiers, granting higher ELO multipliers as Ascent increases | `1.06x` ~ `1.75x` by Ascent |
 | **Biome Sprint** | `BiomeSprint` | Fast-paced short dash across a randomly selected single biome segment | `0.22x` × Ascent Multiplier; × `1.80x` more on the CALDERA/Gloom route |
+
+#### 🥋 Playstyle Dimension: Pure Body (`PureBody`)
+
+A mutually exclusive, orthogonal toggle that applies to every format and ascent:
+
+- **Restrictions**: No luggage or revive statues may be opened; you climb using only natural world spawns (e.g. bounce shrooms, magic beans) and pure skill.
+- **Gems & Amulets**: Can be picked up, but their abilities cannot be activated; inserting amulets into statues to trade for the Scout's Honor remains allowed.
+- **Isolation**: Pure Body uses its own room-magic pool and matchmaking pool (never mixes with Standard) and keeps a completely separate PB ledger.
+- **ELO Multiplier**: Multiplies the base ELO weight by `1.25x` (floors and progress compensation are unaffected).
+- **Practice Support**: The restrictions also apply in practice mode for solo testing.
 
 #### 📈 Ascent Multipliers & Win/Loss Floors
 
@@ -171,6 +181,7 @@ Say goodbye to staring at an empty lobby screen! Switch the ruleset panel to `Un
 Under the `My Profile → Best Times` tab, the mod maintains a two-way cloud-synced PB ledger. Breaking a record triggers a golden top-screen celebration banner and sound effect after the match, and supports:
 
 - **Four-Dimensional PB Tracking**: Tracks your `Standard All-Peak PB`, dedicated `Ascent 7 / Ascent 8 PBs`, `Biome Sprint PBs`, and `Full-Run Segment Net PBs` across all 10 collectible biomes—accurate to the millisecond with achievement timestamps.
+- **Per-Playstyle PB Ledgers**: The `Best Times` tab now has a `Standard / Pure Body` playstyle toggle; each playstyle maintains independent full-peak, ascent, sprint, segment PBs and BPT. PB-break banners also indicate the playstyle.
 - **Average Time Statistics**: Toggle between `Best / Average` views at any time. Average full-run completion time counts **winning summited runs** only, while average segment time includes any valid segment completion regardless of match outcome. Averages are computed on the fly from `completion count + cumulative time` in your local ledger.
 - **Automatic Exclusive-Route BPT Calculation**: Automatically combines your fastest historical segments across the mountain's four mutually exclusive topological layers to calculate your theoretical Best Possible Time (and highlights your optimal route or which biome layer is still missing):
   - **Layer 1 (Mandatory)**: `SHORE`
@@ -194,7 +205,7 @@ To ensure a level playing field, PCSR introduces several competitive adjustments
 
 The PCSR backend is powered by **Cloudflare Workers + D1 SQLite**:
 
-- **SHA-256 Cryptographic Signatures**: Every match report signs `InviteCode | ReporterSteamID | OpponentSteamID | Winner | Seed | Ascent | Format | SeedELOs | VoidFlag | SharedSalt` using a 16-char hex `SHA-256` digest to prevent payload tampering.
+- **SHA-256 Cryptographic Signatures**: Every match report signs `InviteCode | ReporterSteamID | OpponentSteamID | Winner | Seed | Ascent | Format | Playstyle | SeedELOs | VoidFlag | SharedSalt` using a 16-char hex `SHA-256` digest to prevent payload tampering.
 - **Four-Stage Progressive Verification Channels**:
   1. **Channel A (Dual-Client Consensus)**: Both players report the same match with identical winner, seed, and ruleset—settling immediately and merging both players' split tables.
   2. **Channel B (Vanilla Backend Cross-Check)**: If an opponent rage-quits or disconnects at the end, the cloud worker cross-checks the authoritative match snapshot directly against the upstream `PEAK RANKED` server to verify and settle the win unilaterally.

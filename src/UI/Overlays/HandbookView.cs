@@ -586,6 +586,14 @@ namespace PeakCSR
                 delegate { PbBreakToast.ShowPreview(PbCategory.SprintBiome); }, 260f);
             g.ActionButton(CsrLoc.T("handbook.set.dev.pb.segment"),
                 delegate { PbBreakToast.ShowPreview(PbCategory.BiomeSegment); }, 260f);
+
+            // 纯体术样例: 验证玩法标签与标题样式
+            g.ActionButton(CsrLoc.T("handbook.set.dev.pb.purebody_allpeak"),
+                delegate { PbBreakToast.ShowPreview(PbCategory.AllPeak, PcsrPlaystyle.PureBody); }, 260f);
+            g.ActionButton(CsrLoc.T("handbook.set.dev.pb.purebody_ascent"),
+                delegate { PbBreakToast.ShowPreview(PbCategory.Ascent, PcsrPlaystyle.PureBody); }, 260f);
+            g.ActionButton(CsrLoc.T("handbook.set.dev.pb.purebody_segment"),
+                delegate { PbBreakToast.ShowPreview(PbCategory.BiomeSegment, PcsrPlaystyle.PureBody); }, 260f);
         }
 
         private void OnDevPasswordCommit(string value)

@@ -13,7 +13,10 @@ namespace PeakCSR
     {
         public const float MinOffset = 1.5f;
         public const float MaxOffset = 18f;
-        public const float Step = 0.9f;
+        // Unity 滚轮一格约 0.1, 取 15 即每格约移动 1.5 米
+        public const float Step = 15f;
+        // 附着视角高度, 原版 RANKED 是 4, 这里降到 2
+        public const float FollowHeight = 2f;
 
         private static float _offset = -1f;
 
@@ -90,10 +93,10 @@ namespace PeakCSR
                 float scroll = Input.GetAxis("Mouse ScrollWheel");
                 if (Mathf.Abs(scroll) > 0.001f) SpectatorFollowZoom.Scroll(scroll);
 
-                // 原方法用的是 FollowOffset = (0, 4, -9), 这里只缩放后向分量, 高度与原版一致
+                // 原方法用的是 FollowOffset = (0, 4, -9), 这里后向分量可滚轮缩放, 高度改用 FollowHeight
                 float distance = SpectatorFollowZoom.Offset;
                 Quaternion rot = Quaternion.Euler(_pitch(__instance), _yaw(__instance), 0f);
-                rig.position = target.Value + rot * new Vector3(0f, 4f, -distance);
+                rig.position = target.Value + rot * new Vector3(0f, SpectatorFollowZoom.FollowHeight, -distance);
 
                 if (!_logged)
                 {

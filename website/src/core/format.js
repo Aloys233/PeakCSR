@@ -27,6 +27,19 @@ export function fullTime(timestamp) {
   return new Date(ts).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
+export function dateTime(timestamp) {
+  const ts = number(timestamp);
+  if (!ts) return "时间未记录";
+  return new Date(ts).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  });
+}
+
 export function duration(milliseconds) {
   const ms = number(milliseconds);
   if (ms <= 0) return "时长未记录";
@@ -35,6 +48,20 @@ export function duration(milliseconds) {
   const rest = seconds % 60;
   if (minutes >= 60) return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
   return `${minutes} 分 ${String(rest).padStart(2, "0")} 秒`;
+}
+
+// 与客户端 CsrFormat.FormatClockMs 同口径: mm:ss.fff / h:mm:ss.fff
+export function clockMs(milliseconds) {
+  const raw = number(milliseconds);
+  if (raw <= 0) return "--:--.---";
+  const total = Math.round(raw);
+  const hours = Math.floor(total / 3600000);
+  const minutes = Math.floor(total / 60000) % 60;
+  const seconds = Math.floor(total / 1000) % 60;
+  const millis = total % 1000;
+  const pad = (value, length = 2) => String(value).padStart(length, "0");
+  const core = `${pad(minutes)}:${pad(seconds)}.${pad(millis, 3)}`;
+  return hours > 0 ? `${hours}:${core}` : core;
 }
 
 export function delta(value) {
@@ -48,34 +75,35 @@ export function percent(value) {
   return `${Math.round(Math.min(1, Math.max(0, number(value))) * 100)}%`;
 }
 
+// 与客户端 PlayerRecord.WinRatePercent 一致: 仅计胜负, 不计平局/作废
 export function winRate(player) {
-  const total = integer(player.wins) + integer(player.losses) + integer(player.draws);
-  return total ? Math.round(integer(player.wins) / total * 100) : 0;
+  const wins = integer(player?.wins);
+  const losses = integer(player?.losses);
+  const total = wins + losses;
+  return total > 0 ? Math.round((wins / total) * 100) : 0;
+}
+
+export function modeWinRate(wins, losses) {
+  const w = integer(wins);
+  const l = integer(losses);
+  const total = w + l;
+  return total > 0 ? Math.round((w / total) * 100) : 0;
 }
 
 export function record(player) {
-  const draws = integer(player.draws);
-  return `${integer(player.wins)} 胜 ${integer(player.losses)} 负${draws ? ` ${draws} 平` : ""}`;
+  const draws = integer(player?.draws);
+  return `${integer(player?.wins)} 胜 ${integer(player?.losses)} 负${draws ? ` ${draws} 平` : ""}`;
 }
 
 export function streak(value) {
   const count = integer(value);
-  if (count > 0) return { text: `${count} 连胜`, className: "streak-pos" };
-  if (count < 0) return { text: `${Math.abs(count)} 连败`, className: "streak-neg" };
-  return { text: "状态平稳", className: "muted" };
+  if (count > 0) return { text: `${count} 连胜`, className: "streak-pos", icon: "▲" };
+  if (count < 0) return { text: `${Math.abs(count)} 连败`, className: "streak-neg", icon: "▼" };
+  return { text: "状态平稳", className: "muted", icon: "•" };
 }
 
-export function eloClass(value) {
-  const elo = integer(value);
-  if (elo >= 1400) return "elo-legend";
-  if (elo >= 1200) return "elo-climber";
-  if (elo >= 1000) return "elo-hiker";
-  return "elo-rookie";
-}
-
-export function tierLabel(tier) {
-  if (!tier || typeof tier !== "object") return "尚未定段";
-  const key = String(tier.key || "").replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase();
-  const subdivision = String(tier.subdivision || "").replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase();
-  return [key, subdivision].filter(Boolean).join(" · ") || "天梯段位";
+export function snapshotTime(timestamp) {
+  const ts = number(timestamp);
+  if (!ts) return "未刷新";
+  return new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }

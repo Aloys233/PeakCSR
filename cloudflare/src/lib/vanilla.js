@@ -106,16 +106,17 @@ function toBool(v) {
   return false;
 }
 
-// PCSR 房间身份的云端判定 (严格对齐 src/Core/Rules/RoomMagicCodec.cs)
-//   offset 0..29  = 计分排位房 (rated = true)
-//   offset 30..59 = 非计分房   (rated = false, 绝不能计入天梯 ELO)
+// PCSR 房间身份的云端判定 (严格对齐 0.7.x src/Core/Rules/RoomMagicCodec.cs)
+// 新基址 150000, 区间 180: 3 玩法 x 60 (其中 0..29 = 计分房, 30..59 = 非计分房)
+//   offset = playstyle * 60 + (rated ? 0 : 30) + format * 10 + (ascent - (-1))
 //   合法组合:
 //     format 0 (全山标准)   : ascent -1..0
 //     format 1 (高难天阶)   : ascent  1..8
 //     format 2 (单群系冲刺) : ascent -1..8
-const PCSR_MAGIC_BASE = 90000;
+const PCSR_MAGIC_BASE = 150000;
 const PCSR_RATED_SPAN = 30;
-const PCSR_MAGIC_SPAN = 60;
+const PCSR_PLAYSTYLE_SPAN = 60;
+const PCSR_MAGIC_SPAN = 180;
 
 export function parsePcsrMagicAutoEndMs(v) {
   const n = Number(v);
@@ -123,8 +124,12 @@ export function parsePcsrMagicAutoEndMs(v) {
   const offset = n - PCSR_MAGIC_BASE;
   if (offset < 0 || offset >= PCSR_MAGIC_SPAN) return null;
 
-  const rated = offset < PCSR_RATED_SPAN;
-  const eff = rated ? offset : offset - PCSR_RATED_SPAN;
+  const playstyle = Math.floor(offset / PCSR_PLAYSTYLE_SPAN);
+  if (playstyle < 0 || playstyle > 2) return null;
+
+  const within = offset % PCSR_PLAYSTYLE_SPAN;
+  const rated = within < PCSR_RATED_SPAN;
+  const eff = rated ? within : within - PCSR_RATED_SPAN;
   const format = Math.floor(eff / 10);
   const ascent = (eff % 10) - 1;
   if (format < 0 || format > 2) return null;
@@ -133,10 +138,10 @@ export function parsePcsrMagicAutoEndMs(v) {
     format === 0 ? ascent >= -1 && ascent <= 0 : format === 1 ? ascent >= 1 && ascent <= 8 : ascent >= -1 && ascent <= 8;
   if (!inRange) return null;
 
-  return { rated, format, ascent };
+  return { rated, playstyle, format, ascent };
 }
 
-// 排位结算只认结构自洽且 rated=true 的 PCSR 魔数 (90000..90029 内合法组合)
+// 排位结算只认结构自洽且 rated=true 的 PCSR 魔数
 export function isPcsrMagicAutoEndMs(v) {
   const parsed = parsePcsrMagicAutoEndMs(v);
   return !!(parsed && parsed.rated);
@@ -152,6 +157,7 @@ export function checkPcsrRoomIdentityFromState(state) {
       available: false,
       isPcsr: false,
       rated: false,
+      playstyle: null,
       format: null,
       ascent: null,
       reason: (state && state.reason) || "upstream-unavailable",
@@ -160,13 +166,23 @@ export function checkPcsrRoomIdentityFromState(state) {
   const autoEndMs = state.data.race.autoEndMs;
   const parsed = parsePcsrMagicAutoEndMs(autoEndMs);
   if (!parsed) {
-    return { available: true, isPcsr: false, rated: false, format: null, ascent: null, reason: "not_pcsr_room", autoEndMs };
+    return {
+      available: true,
+      isPcsr: false,
+      rated: false,
+      playstyle: null,
+      format: null,
+      ascent: null,
+      reason: "not_pcsr_room",
+      autoEndMs,
+    };
   }
   if (!parsed.rated) {
     return {
       available: true,
       isPcsr: false,
       rated: false,
+      playstyle: parsed.playstyle,
       format: parsed.format,
       ascent: parsed.ascent,
       reason: "unrated_pcsr_room",
@@ -177,6 +193,7 @@ export function checkPcsrRoomIdentityFromState(state) {
     available: true,
     isPcsr: true,
     rated: true,
+    playstyle: parsed.playstyle,
     format: parsed.format,
     ascent: parsed.ascent,
     reason: "",

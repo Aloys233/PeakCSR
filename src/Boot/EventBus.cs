@@ -19,6 +19,10 @@ namespace PeakCSR
         // 云端权威结算落地 (携带权威分): 战报据此把本地预估改写成最终值
         public static Action<int> AuthoritativeEloApplied;
 
+        // 战报数据被外部改写 (云端权威分校正 / 对手分段补齐), 请求已打开的窗口重绘
+        public static Action PostMatchRepaint;
+        public static Action PostMatchSplitsRepaint;
+
         // 某个玩家的 PB 数据可用/已更新 (携带 steamId): 异步拉取完成后通知档案卡重绘
         public static Action<string> PbsUpdated;
 
@@ -47,6 +51,18 @@ namespace PeakCSR
         {
             Action<int> h = AuthoritativeEloApplied;
             if (h != null) h(elo);
+        }
+
+        internal static void RaisePostMatchRepaint()
+        {
+            Action h = PostMatchRepaint;
+            if (h != null) h();
+        }
+
+        internal static void RaisePostMatchSplitsRepaint()
+        {
+            Action h = PostMatchSplitsRepaint;
+            if (h != null) h();
         }
 
         internal static void RaisePbsUpdated(string steamId)
@@ -88,6 +104,18 @@ namespace PeakCSR
         {
             add { CsrEvents.AuthoritativeEloApplied += value; }
             remove { CsrEvents.AuthoritativeEloApplied -= value; }
+        }
+
+        public static event Action OnPostMatchRepaint
+        {
+            add { CsrEvents.PostMatchRepaint += value; }
+            remove { CsrEvents.PostMatchRepaint -= value; }
+        }
+
+        public static event Action OnPostMatchSplitsRepaint
+        {
+            add { CsrEvents.PostMatchSplitsRepaint += value; }
+            remove { CsrEvents.PostMatchSplitsRepaint -= value; }
         }
 
         public static event Action<string> OnPbsUpdated
@@ -132,6 +160,16 @@ namespace PeakCSR
             CsrEvents.RaiseAuthoritativeEloApplied(elo);
         }
 
+        public static void PublishPostMatchRepaint()
+        {
+            CsrEvents.RaisePostMatchRepaint();
+        }
+
+        public static void PublishPostMatchSplitsRepaint()
+        {
+            CsrEvents.RaisePostMatchSplitsRepaint();
+        }
+
         // 防泄漏辅助: 摘除所有静态订阅 (主要用于域重载调试场景)
         public static void ClearStaticSubscriptions()
         {
@@ -139,6 +177,8 @@ namespace PeakCSR
             CsrEvents.EndScreenClosed = null;
             CsrEvents.RatingChanged = null;
             CsrEvents.AuthoritativeEloApplied = null;
+            CsrEvents.PostMatchRepaint = null;
+            CsrEvents.PostMatchSplitsRepaint = null;
             CsrEvents.PbsUpdated = null;
             CsrEvents.PbsFetchCompleted = null;
         }

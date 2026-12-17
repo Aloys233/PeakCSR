@@ -18,18 +18,19 @@ namespace PeakCSR
         private const float VisibleRows = 6f;
 
         // ===== 表格列 (相对表格左缘) =====
+        // 时间列去掉年份与秒数后收窄, 空余宽度匀给赛制与对手
         private const float ColVerdictX = 0f;
         private const float ColVerdictW = 56f;
         private const float ColModeX = 58f;
-        private const float ColModeW = 128f;
-        private const float ColOppX = 188f;
-        private const float ColOppW = 100f;
-        private const float ColDeltaX = 290f;
+        private const float ColModeW = 184f;
+        private const float ColOppX = 244f;
+        private const float ColOppW = 120f;
+        private const float ColDeltaX = 366f;
         private const float ColDeltaW = 50f;
-        private const float ColEloX = 342f;
+        private const float ColEloX = 418f;
         private const float ColEloW = 54f;
-        private const float ColTimeX = 398f;
-        private const float ColTimeW = 184f;
+        private const float ColTimeX = 474f;
+        private const float ColTimeW = 108f;
 
         // ===== 过滤 chip (与元信息同一行, 贴右缘) =====
         private const float FilterY = 50f;
@@ -55,9 +56,10 @@ namespace PeakCSR
         private PcsrScrollList _list;
 
         // ===== 过滤状态: 三个类别互不排斥, 全不选等于全选 =====
+        // 默认只勾选胜负 (作废局不显示), 实际状态从配置项 HistoryFilterMask 恢复
         private bool _showWin = true;
         private bool _showLoss = true;
-        private bool _showVoid = true;
+        private bool _showVoid = false;
         private Button _chipWin;
         private Button _chipLoss;
         private Button _chipVoid;
@@ -101,6 +103,8 @@ namespace PeakCSR
             UiKit.ShortenBoxHeading(Box, w, 176f + 12f);
 
             BuildFilters(inner);
+            LoadFilterPrefs();
+            ApplyChipStates();
 
             PeakWindowStyle.CreateSeparator(Box, "HistorySep", BoxPad, 82f, inner);
 
@@ -154,10 +158,46 @@ namespace PeakCSR
                 _showVoid = true;
             }
 
+            SaveFilterPrefs();
             ApplyChipStates();
             // 过滤变了强制重排: 指纹判断只盯条数/语言, 这里直接复位
             _boundCount = -1;
             _host.RefreshDynamic();
+        }
+
+        // 历史战绩过滤选择记忆: 用 Unity PlayerPrefs 存, 不新增数据文件也不暴露 cfg 配置
+        private const string FilterPrefsKey = "Pcsr.HistoryFilterMask";
+
+        // 从 PlayerPrefs 恢复上次的过滤选择; 非法/全不选一律回落为默认 (只勾胜负)
+        private void LoadFilterPrefs()
+        {
+            int mask = 3;
+            try
+            {
+                mask = PlayerPrefs.GetInt(FilterPrefsKey, 3);
+            }
+            catch
+            {
+            }
+            mask &= 7;
+            if (mask == 0) mask = 3;
+            _showWin = (mask & 1) != 0;
+            _showLoss = (mask & 2) != 0;
+            _showVoid = (mask & 4) != 0;
+        }
+
+        private void SaveFilterPrefs()
+        {
+            try
+            {
+                int mask = (_showWin ? 1 : 0) | (_showLoss ? 2 : 0) | (_showVoid ? 4 : 0);
+                if (mask == 0) mask = 3;
+                PlayerPrefs.SetInt(FilterPrefsKey, mask);
+                PlayerPrefs.Save();
+            }
+            catch
+            {
+            }
         }
 
         private void ApplyChipStates()
@@ -400,15 +440,27 @@ namespace PeakCSR
             string eloText = h.EloAfter > 0 ? h.EloAfter.ToString() : "--";
 
             string mode = MatchNaming.GetAscentShortName(h.Ascent);
+            if (h.Playstyle == (int)PcsrPlaystyle.PureBody)
+            {
+                mode = CsrLoc.T("playstyle.short.purebody") + "·" + mode;
+            }
             string biome;
             if (h.Route > 0)
             {
-                biome = ResolveRouteBiomeName(h, zh);
-                if (string.IsNullOrEmpty(biome)) biome = "#" + h.LevelIndex;
+                int routeBiome = ResolveRouteBiomeIndex(h);
+                if (routeBiome >= 0) biome = PcsrBiomes.ColoredLabel(routeBiome, zh);
+                else
+                {
+                    biome = ResolveRouteBiomeName(h, zh);
+                    if (string.IsNullOrEmpty(biome)) biome = "#" + h.LevelIndex;
+                }
             }
             else
             {
-                biome = string.IsNullOrEmpty(h.BiomeLabel) ? ("#" + h.LevelIndex) : h.BiomeLabel;
+                // 全山展示的是地图群系签名串, 每个字符按对应群系色卡着色
+                biome = string.IsNullOrEmpty(h.BiomeLabel)
+                    ? ("#" + h.LevelIndex)
+                    : PcsrBiomes.ColorizeSignature(h.BiomeLabel);
             }
 
             string opp = string.IsNullOrEmpty(h.OpponentName) ? CsrLoc.T("common.anonymous") : h.OpponentName;
@@ -418,12 +470,12 @@ namespace PeakCSR
             rw.Opponent.text = "vs " + UiKit.FitText(rw.Opponent, opp, 22f);
             rw.Delta.text = PcsrColors.WrapNum(verdictHex, deltaText);
             rw.Elo.text = PcsrColors.Wrap(PcsrColors.Muted, eloText);
-            // 历史可能跨天, 只用 HH:mm:ss 会看不出来是哪天
+            // 时间列只显示 MM-dd HH:mm, 去掉年份与秒数腾出列宽
             rw.Time.text = PcsrColors.Wrap(PcsrColors.Muted, CloudLadderClient.FormatHistoryClock(h.SettledAtMs));
         }
 
-        // 把"本局路线在本地图里的第几个群系"翻译成群系名
-        private static string ResolveRouteBiomeName(CsrHistoryEntry h, bool zh)
+        // 把"本局路线在本地图里的第几个群系"查回全局群系索引, 找不到返回 -1
+        private static int ResolveRouteBiomeIndex(CsrHistoryEntry h)
         {
             try
             {
@@ -432,19 +484,23 @@ namespace PeakCSR
                 int idx = h.Route - 1;
                 if (!string.IsNullOrEmpty(sig) && idx >= 0 && idx < sig.Length)
                 {
-                    int global = PcsrBiomes.IndexOfSig(sig[idx]);
-                    if (global >= 0)
-                    {
-                        string name = PcsrBiomes.Label(global, zh);
-                        if (!string.IsNullOrEmpty(name)) return name;
-                    }
+                    return PcsrBiomes.IndexOfSig(sig[idx]);
                 }
             }
             catch
             {
             }
             // 回退用地图编号: Route 是"本地图内序号", 不能当全局群系下标用
-            return "";
+            return -1;
+        }
+
+        // 把"本局路线在本地图里的第几个群系"翻译成群系名
+        private static string ResolveRouteBiomeName(CsrHistoryEntry h, bool zh)
+        {
+            int global = ResolveRouteBiomeIndex(h);
+            if (global < 0) return "";
+            string name = PcsrBiomes.Label(global, zh);
+            return name ?? "";
         }
 
         // ===== ELO 走势图 =====

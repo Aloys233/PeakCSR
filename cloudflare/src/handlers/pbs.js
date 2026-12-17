@@ -5,7 +5,8 @@
 import { jsonResp, isValidSteamId } from "../lib/http.js";
 import { sha256Hex16, SHARED_SALT } from "../lib/crypto.js";
 
-const MAX_PBS_PER_PLAYER = 64;
+// 玩法维度上线后每个玩家条目翻倍 (标准 + 纯体术), 上限同步放宽
+const MAX_PBS_PER_PLAYER = 128;
 // 通用下限 (冲刺 / 赛段): 1 分钟, 与客户端一致
 const MIN_TIME_MS = 60 * 1000;
 const MAX_TIME_MS = 6 * 60 * 60 * 1000;
@@ -34,6 +35,13 @@ function clampSubKey(v) {
   return n;
 }
 
+// 玩法维度: 0 标准, 1 纯体术 (预留 2)
+function clampPlaystyle(v) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n) || n < 0 || n > 2) return 0;
+  return n;
+}
+
 // 达成时间以客户端上报为准, 只在缺失/非法/明显超前时退回服务器当前时间
 function clampAchievedAt(v) {
   const n = parseInt(v, 10);
@@ -49,7 +57,7 @@ export async function handlePbsGet(url, env) {
   if (!isValidSteamId(steamId)) return jsonResp({ ok: false, error: "Invalid steamId" }, 400);
 
   const { results } = await env.DB.prepare(
-    `SELECT category, sub_key, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms
+    `SELECT category, sub_key, playstyle, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms
      FROM player_pbs WHERE steam_id = ?`,
   )
     .bind(steamId)
@@ -59,6 +67,7 @@ export async function handlePbsGet(url, env) {
     return {
       category: r.category,
       subKey: r.sub_key,
+      playstyle: r.playstyle || 0,
       timeMs: r.time_ms,
       levelIndex: r.level_index,
       seed: r.seed,
@@ -94,6 +103,7 @@ export async function handlePbsPost(body, env) {
     const it = raw[i] || {};
     const category = clampCategory(it.category);
     const subKey = clampSubKey(it.subKey);
+    const playstyle = clampPlaystyle(it.playstyle);
     const timeMs = parseInt(it.timeMs, 10);
     if (category < 0 || subKey < 0) continue;
     const minMs = minTimeFor(category);
@@ -111,6 +121,7 @@ export async function handlePbsPost(body, env) {
     entries.push({
       category,
       subKey,
+      playstyle,
       timeMs,
       levelIndex: parseInt(it.levelIndex, 10) || 0,
       seed: parseInt(it.seed, 10) || 0,
@@ -122,11 +133,11 @@ export async function handlePbsPost(body, env) {
     });
   }
 
-  // 签名: steamId | 排序后的 category:subKey:timeMs 串 | salt
+  // 签名: steamId | 排序后的 category:subKey:playstyle:timeMs 串 | salt
   // 排序保证同一批数据顺序不同也能得到同一个签名
   // 空集合也要走签名校验
   const normalized = entries
-    .map((e) => `${e.category}:${e.subKey}:${e.timeMs}`)
+    .map((e) => `${e.category}:${e.subKey}:${e.playstyle}:${e.timeMs}`)
     .sort()
     .join(",");
   const expectedSig = await sha256Hex16(`${steamId}|${normalized}|${SHARED_SALT}`);
@@ -140,7 +151,7 @@ export async function handlePbsPost(body, env) {
   }
 
   const now = Date.now();
-  // 每条 PB 合并为单条原子 UPSERT:
+  // 每条 PB 合并为单条原子 UPSERT (含 playstyle 复合主键):
   //   - PB 成绩列只在 excluded.time_ms < player_pbs.time_ms 时覆盖;
   //     更新时客户端没带 achievedAt(0) 则保留库里原有达成时间, 首次插入才回退为 now
   //   - finishes/total_ms 只在 excluded.finishes > player_pbs.finishes 时单调推进
@@ -148,9 +159,9 @@ export async function handlePbsPost(body, env) {
   const statements = entries.map(function (e) {
     const insertAchievedAt = e.achievedAt > 0 ? e.achievedAt : now;
     return env.DB.prepare(
-      `INSERT INTO player_pbs (steam_id, category, sub_key, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(steam_id, category, sub_key) DO UPDATE SET
+      `INSERT INTO player_pbs (steam_id, category, sub_key, playstyle, time_ms, level_index, seed, ascent, format, achieved_at, finishes, total_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(steam_id, category, sub_key, playstyle) DO UPDATE SET
          time_ms = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.time_ms ELSE player_pbs.time_ms END,
          level_index = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.level_index ELSE player_pbs.level_index END,
          seed = CASE WHEN excluded.time_ms < player_pbs.time_ms THEN excluded.seed ELSE player_pbs.seed END,
@@ -166,6 +177,7 @@ export async function handlePbsPost(body, env) {
       steamId,
       e.category,
       e.subKey,
+      e.playstyle,
       e.timeMs,
       e.levelIndex,
       e.seed,

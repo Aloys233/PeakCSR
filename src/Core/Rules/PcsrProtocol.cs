@@ -10,6 +10,10 @@ namespace PeakCSR
         VoteReq,
         VoteYes,
         VoteNo,
+        // 平局投票: 复用 30 秒双人投票流程, 双方同意后本局作废
+        DrawReq,
+        DrawYes,
+        DrawNo,
         RerollRoom,
         // 换图四段握手第 3 步: 加入方确认"我已就绪, 房主可以建房了"
         RerollReady,
@@ -23,6 +27,8 @@ namespace PeakCSR
         // 死亡者的角色会立刻退出房间, 心跳随之停止, 对端无法用
         // "心跳是否新鲜"区分阵亡与掉线, 所以必须由死者主动宣告
         Died,
+        // 我方篝火分段打卡 (绝对进度点索引 + 当时的累计用时)
+        Split,
         // 存活探测: 开赛前双方每 2 秒互发一次
         Ping,
         // 主动退出宣告: 玩家用 ESC -> 返回主菜单离开对局时由本机主动广播
@@ -44,6 +50,9 @@ namespace PeakCSR
         public bool HasRatedFlag;
         public bool RatedFlag;
         public PcsrRuleFormat Format;
+        // 玩法维度 (协议 v3 新增段; 旧包没有该段时按标准玩法处理)
+        public bool HasPlaystyle;
+        public PcsrPlaystyle Playstyle;
         // 对端自报的"本机违规模组 GUID"紧凑列表 (逗号分隔, 空串表示合规)
         // 仅作对端自述, 本端仍要用自己的白名单复核, 见 ModSetGuard
         public string ModViolations;
@@ -57,6 +66,13 @@ namespace PeakCSR
         // PEAK 载荷: 完赛用时 (毫秒), 双方用它做先后判定
         public bool HasPeakMs;
         public long PeakMs;
+        // PEAK 载荷附带: 完赛方是否进入过天底
+        public bool EnteredNadir;
+        public bool HasEnteredNadir;
+        // SPLIT 载荷: 段终点绝对进度点索引 + 累计用时 (毫秒)
+        public bool HasSplit;
+        public int SplitIndex;
+        public long SplitMs;
         // DIED 载荷: 累计死亡次数
         public int Deaths;
         // 握手能力位: 对端是否支持 PING 存活探测 (旧客户端没有这一位)
@@ -84,7 +100,7 @@ namespace PeakCSR
         //
         // 只描述 wire 格式 (包结构/字段语义), 与 manifest 的模组版本解耦
         // 握手双方协议版本不一致时直接阻断开赛
-        public const int CurrentProtocolVersion = 2;
+        public const int CurrentProtocolVersion = 3;
 
         // 旧客户端 (没有第 8 段) 的隐含协议版本
         public const int LegacyProtocolVersion = 1;
@@ -92,21 +108,23 @@ namespace PeakCSR
         // "尚未收到握手包"的占位值
         public const int UnknownProtocolVersion = -1;
 
-        // 协议版本；云端最低版本下限；本机违规模组 GUID 列表；本端观测到的房间是否带自定义规则
+        // 协议版本；云端最低版本下限；本机违规模组 GUID 列表；本端观测到的房间是否带自定义规则；玩法维度
         public static string EncodeSyn(int elo, string version, PcsrRuleFormat format, bool rated,
-            string minSupported, string modViolations, bool dirtyRules)
+            string minSupported, string modViolations, bool dirtyRules, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             return PacketPrefix + "SYN|" + elo + "|" + version + "|" + (int)format + "|" + (rated ? "1" : "0")
                 + "|" + CapPing + "|" + CurrentProtocolVersion + "|" + (minSupported ?? "")
-                + "|" + (modViolations ?? "") + "|" + (dirtyRules ? "1" : "0");
+                + "|" + (modViolations ?? "") + "|" + (dirtyRules ? "1" : "0")
+                + "|" + (int)playstyle;
         }
 
         public static string EncodeAck(int elo, string version, PcsrRuleFormat format, bool rated,
-            string minSupported, string modViolations, bool dirtyRules)
+            string minSupported, string modViolations, bool dirtyRules, PcsrPlaystyle playstyle = PcsrPlaystyle.Standard)
         {
             return PacketPrefix + "ACK|" + elo + "|" + version + "|" + (int)format + "|" + (rated ? "1" : "0")
                 + "|" + CapPing + "|" + CurrentProtocolVersion + "|" + (minSupported ?? "")
-                + "|" + (modViolations ?? "") + "|" + (dirtyRules ? "1" : "0");
+                + "|" + (modViolations ?? "") + "|" + (dirtyRules ? "1" : "0")
+                + "|" + (int)playstyle;
         }
 
         // 存活探测包: 无载荷, 只为刷新对端的"最近一次收到包"时间
@@ -130,6 +148,22 @@ namespace PeakCSR
             return PacketPrefix + "VOTE_NO";
         }
 
+        // 平局投票无载荷; 旧客户端会因段数不足直接忽略
+        public static string EncodeDrawReq()
+        {
+            return PacketPrefix + "DRAW_REQ";
+        }
+
+        public static string EncodeDrawYes()
+        {
+            return PacketPrefix + "DRAW_YES";
+        }
+
+        public static string EncodeDrawNo()
+        {
+            return PacketPrefix + "DRAW_NO";
+        }
+
         public static string EncodeRerollRoom(string roomCode, int seed, int levelIndex, int route)
         {
             return PacketPrefix + "REROLL_ROOM|" + roomCode + "|" + seed + "|" + levelIndex + "|" + route;
@@ -142,10 +176,20 @@ namespace PeakCSR
         }
 
         // 登顶宣告: 只带用时, 不带名次 (名次由双方用时比较得出, 不信任单方自述)
-        public static string EncodePeak(long elapsedMs)
+        // 第 4 段是"是否进入过天底" (1/0), 旧客户端只读第 3 段, 天然兼容
+        public static string EncodePeak(long elapsedMs, bool enteredNadir = false)
         {
             if (elapsedMs < 0) elapsedMs = 0;
-            return PacketPrefix + "PEAK|" + elapsedMs;
+            return PacketPrefix + "PEAK|" + elapsedMs + "|" + (enteredNadir ? "1" : "0");
+        }
+
+        // 篝火分段打卡: 刻意只用 3 段 (index:ms 合并成一段),
+        // 旧客户端会按"带 elo 的握手包"解析未知命令, 3 段在它那里 TryDecode 直接返回 false, 无副作用
+        public static string EncodeSplit(int boundaryIndex, long elapsedMs)
+        {
+            if (boundaryIndex < 0) boundaryIndex = 0;
+            if (elapsedMs < 0) elapsedMs = 0;
+            return PacketPrefix + "SPLIT|" + boundaryIndex + ":" + elapsedMs;
         }
 
         // 阵亡宣告: 只带累计死亡次数 (用于对端区分"真阵亡"与"超时 dnf")
@@ -177,6 +221,7 @@ namespace PeakCSR
         {
             packet = new PcsrPacket();
             packet.Format = PcsrRuleFormat.StandardAllPeak;
+            packet.Playstyle = PcsrPlaystyle.Standard;
             if (string.IsNullOrEmpty(body)) return false;
             if (!body.StartsWith(PacketPrefix, StringComparison.Ordinal)) return false;
 
@@ -206,6 +251,21 @@ namespace PeakCSR
                 packet.Route = ParseInt(parts[4]);
                 return true;
             }
+            if (cmd == "DRAW_REQ" && parts.Length == 2)
+            {
+                packet.Kind = PcsrPacketKind.DrawReq;
+                return true;
+            }
+            if (cmd == "DRAW_YES" && parts.Length == 2)
+            {
+                packet.Kind = PcsrPacketKind.DrawYes;
+                return true;
+            }
+            if (cmd == "DRAW_NO" && parts.Length == 2)
+            {
+                packet.Kind = PcsrPacketKind.DrawNo;
+                return true;
+            }
             if (cmd == "REROLL_READY")
             {
                 packet.Kind = PcsrPacketKind.RerollReady;
@@ -229,6 +289,11 @@ namespace PeakCSR
                     packet.HasPeakMs = true;
                     packet.PeakMs = ms < 0 ? 0 : ms;
                 }
+                if (parts.Length >= 4)
+                {
+                    packet.HasEnteredNadir = true;
+                    packet.EnteredNadir = parts[3] == "1";
+                }
                 return true;
             }
             if (cmd == "DIED")
@@ -240,6 +305,26 @@ namespace PeakCSR
             if (cmd == "PING")
             {
                 packet.Kind = PcsrPacketKind.Ping;
+                return true;
+            }
+            if (cmd == "SPLIT" && parts.Length >= 3)
+            {
+                packet.Kind = PcsrPacketKind.Split;
+                string payload = parts[2] ?? "";
+                int sep = payload.IndexOf(':');
+                if (sep > 0)
+                {
+                    int idx;
+                    long ms;
+                    if (int.TryParse(payload.Substring(0, sep), out idx)
+                        && long.TryParse(payload.Substring(sep + 1), out ms)
+                        && idx >= 0 && ms > 0)
+                    {
+                        packet.HasSplit = true;
+                        packet.SplitIndex = idx;
+                        packet.SplitMs = ms;
+                    }
+                }
                 return true;
             }
             if (cmd == "VOID")
@@ -315,6 +400,12 @@ namespace PeakCSR
             {
                 packet.HasDirtyRulesFlag = true;
                 packet.DirtyRulesFlag = parts[10] != "0";
+            }
+            // 第 12 段是玩法维度 (协议 v3 新增)
+            if (parts.Length >= 12 && !string.IsNullOrEmpty(parts[11]))
+            {
+                packet.HasPlaystyle = true;
+                packet.Playstyle = Playstyles.FromInt(ParseInt(parts[11]));
             }
             if (!packet.HasProtocolVersion)
             {

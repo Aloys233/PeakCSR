@@ -20,8 +20,9 @@ namespace PeakCSR
         // 排队主轮询的房间匹配判定
         // lastOwnedRaceCode: 自己刚作废的房间在服务端可能还挂着, 绝不能再把自己送回去
         // wantRated: 计分属性必须与房间一致
+        // wantPlaystyle: 玩法维度必须与房间一致 (标准与纯体术分开匹配)
         public static bool MatchesQueue(RaceLobbyEntry item, PcsrRuleFormat wantFormat, int wantAscent,
-            string lastOwnedRaceCode, bool wantRated = true)
+            string lastOwnedRaceCode, bool wantRated = true, PcsrPlaystyle wantPlaystyle = PcsrPlaystyle.Standard)
         {
             if (item == null) return false;
             if (!item.IsLobby || item.IsFull || !item.Compatible) return false;
@@ -35,26 +36,24 @@ namespace PeakCSR
             if (string.IsNullOrEmpty(item.InviteCode)) return false;
             // 带自定义规则的房间不进匹配池: 魔数合法不代表规则合法
             if (CustomRuleGuard.IsDirtyLobbyEntry(item)) return false;
-            // 旧基址房 (老客户端建) 与原生实时竞速房无法区分, 一律不进匹配池
-            if (RoomMagicCodec.IsLegacyCsrMagicMs(item.AutoEndMs)) return false;
             if (!string.IsNullOrEmpty(lastOwnedRaceCode)
                 && string.Equals(item.InviteCode, lastOwnedRaceCode, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
-            // 精确匹配必须 rated 也一致 (严格版: 只认新基址 + 结构自洽)
+            // 精确匹配必须玩法/赛制/难度/计分全部一致
             if (RoomMagicCodec.IsCurrentCsrMagicMs(item.AutoEndMs)
-                && item.AutoEndMs == RoomMagicCodec.GetMagicAutoEndMs(wantFormat, wantAscent, wantRated))
+                && item.AutoEndMs == RoomMagicCodec.GetMagicAutoEndMs(wantFormat, wantAscent, wantRated, wantPlaystyle))
             {
                 return true;
             }
 
-            // 是本版本的 PCSR 房但不是我们要的那一池 (含赛制/难度/计分任一不符): 一律不匹配
+            // 是本版本的 PCSR 房但不是我们要的那一池 (任一项不符): 一律不匹配
             if (RoomMagicCodec.IsCurrentCsrMagicMs(item.AutoEndMs)) return false;
 
-            // 无魔数房的兜底
-            if (wantRated) return false;
+            // 无魔数房的兜底: 无法识别玩法, 只接受标准玩法
+            if (wantRated || wantPlaystyle != PcsrPlaystyle.Standard) return false;
 
             PcsrRuleFormat fmt;
             int asc;
@@ -68,11 +67,11 @@ namespace PeakCSR
         //      (房间号由服务端生成, 随机性足够, 双方看到同一对房号时结论必然一致)
         public static RaceLobbyEntry FindConvergeTarget(
             List<RaceLobbyEntry> entries, string myRoomCode, PcsrRuleFormat wantFormat, int wantAscent,
-            bool wantRated = true)
+            bool wantRated = true, PcsrPlaystyle wantPlaystyle = PcsrPlaystyle.Standard)
         {
             if (entries == null) return null;
 
-            int wantMagic = RoomMagicCodec.GetMagicAutoEndMs(wantFormat, wantAscent, wantRated);
+            int wantMagic = RoomMagicCodec.GetMagicAutoEndMs(wantFormat, wantAscent, wantRated, wantPlaystyle);
             RaceLobbyEntry best = null;
             for (int i = 0; i < entries.Count; i++)
             {

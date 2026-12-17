@@ -33,57 +33,9 @@ namespace PeakCSR
 
         public static LadderSyncService Instance { get; private set; }
 
-        // 待补传战报 (上报重试窗口内没结算成功的局)
-        // 关键点: 上报失败绝不能只写个 Pending 状态就完事，
-        // 这里先落本地队列, 之后由 Start / 结算后 / 打开面板三条路径驱动重投。
-        // internal 而非 private: PendingReportStore 需要按字段做持久化映射
-        internal sealed class PendingReport
-        {
-            public string InviteCode;
-            public string OpponentSteamId;
-            public string OpponentName;
-            public int OpponentElo;
-            public string WinnerSteamId;
-            public int Seed;
-            public int LevelIndex;
-            public int Ascent;
-            public PcsrRuleFormat Format;
-            public int Route;
-            public long DurationMs;
-            public float MyProgress;
-            public float OppProgress;
-            public bool IsVoid;
-            public string VoidReason;
-            public int Attempts;
-            public float NextAttemptAt;
-            // 首次登记时刻: 判定 pending 是否已长期卡死
-            // 用跨进程有意义的时间源
-            public long FirstSeenUnixSec;
-            // 云端已返回 pending (受理但未结算): 说明请求是通的, 只是还差对手/上游
-            public bool CloudAccepted;
-            // 待核验轮询已走过的步数
-            public int VerifyPolls;
-            // RANKED 完整性摘要 (仅内存保存, 不落盘: 重启后该局已无意义)
-            public MatchIntegritySummary Integrity;
-        }
-
-        // 单局补传上限: 超过后放弃, 避免无限重投打爆 Worker 配额
-        private const int MaxPendingAttempts = 200;
         // pending 超过这个时长仍未结算, 就认定补不回来了, 允许用云端权威分收敛本地
         private const float PendingConvergeAgeSeconds = 600f;
 
-        // wall clock 秒, 用于判断 pending 的真实年龄 (跨进程重启依然有效)
-        private static long NowUnixSec()
-        {
-            return DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        }
-        // 补传基础间隔与退避上限 (秒)
-        private const float PendingRetryBaseSeconds = 45f;
-        private const float PendingRetryMaxSeconds = 900f;
-        // 连续投递失败这么多次就明确告知玩家"云端不可达", 不再只在 UI 上显示"待结算"
-        private const int CloudUnreachableWarnThreshold = 3;
-        // 首投窗口结束后, 若云端已受理 (pending) 则进入待核验轮询的阶段间隔 (秒)
-        private static readonly float[] VerifyPollSeconds = { 20f, 40f, 80f, 160f, 300f };
         // 历史/榜单缓存过期阈值: 超过这个时间即使没结算事件也会重新拉一次
         private const float HistoryStaleSeconds = 60f;
         private const float LeaderboardStaleSeconds = 60f;
@@ -97,64 +49,42 @@ namespace PeakCSR
         private readonly HashSet<string> _myProfileExInFlight = new HashSet<string>(StringComparer.Ordinal);
         // 同一场战报详情的在途去重
         private readonly HashSet<string> _reportDetailInFlight = new HashSet<string>(StringComparer.Ordinal);
-        private float _lastHistoryFetchAt = -999f;
-        private float _lastLeaderboardFetchAt = -999f;
-        private readonly List<PendingReport> _pendingReports = new List<PendingReport>();
-        private bool _pendingDrainRunning;
-        private int _droppedReportCount;
-        // 连续投递失败计数与"云端不可达"提示的一次性闸门
-        private int _consecutiveReportFailures;
-        private bool _cloudUnreachableAnnounced;
+        private PendingReportQueue _pendingQueue;
 
         private CloudLadderClient _client;
         private PlayerProfileBridge _profile;
 
-        private readonly List<CloudRankEntry> _entries = new List<CloudRankEntry>();
-        private bool _isLoading;
+        // 榜单 / 战绩 两套对称拉取状态机 (在途/看门狗/过期/兜底/强刷冷却)
+        private readonly RemoteListCache<CloudRankEntry> _leaderboard = new RemoteListCache<CloudRankEntry>(LeaderboardStaleSeconds);
+        private readonly RemoteListCache<CsrHistoryEntry> _history = new RemoteListCache<CsrHistoryEntry>(HistoryStaleSeconds);
         private CloudStatusView _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.None };
         private long _lastRefreshedAtMs;
 
         // ===== 加载状态看门狗 =====
-        private float _leaderboardLoadingSince = -1f;
-        private float _historyLoadingSince = -1f;
         private float _myProfileLoadingSince = -1f;
         // 必须大于单次请求的最坏耗时 (主用 20s + 备用 10s) 并留出重试余量
         private const float LoadingWatchdogSeconds = 45f;
 
-        private readonly List<CsrHistoryEntry> _history = new List<CsrHistoryEntry>();
-        private bool _historyLoading;
-        // 加载中又来了强制刷新: 记下这次请求, 等当前请求结束再补一次
-        private bool _historyForcePending;
         private CloudProfile _myProfile = new CloudProfile();
-        private readonly Dictionary<string, CloudProfile> _profileCache = new Dictionary<string, CloudProfile>();
-        // 档案缓存写入时刻
-        private readonly Dictionary<string, float> _profileCacheAt = new Dictionary<string, float>(StringComparer.Ordinal);
-        // 他人档案 TTL
-        private const float ProfileCacheTtlSeconds = 120f;
+        private readonly CloudProfileCache _profileCache = new CloudProfileCache();
         // 自身档案请求在途标记
         private bool _myProfileLoading;
 
         // 写缓存同时记录时刻, 供 TTL 判定
         private void CacheProfile(string steamId, CloudProfile p)
         {
-            if (string.IsNullOrEmpty(steamId) || p == null) return;
-            _profileCache[steamId] = p;
-            _profileCacheAt[steamId] = Time.realtimeSinceStartup;
+            _profileCache.Put(steamId, p);
         }
 
         private void InvalidateProfileCache(string steamId)
         {
-            if (string.IsNullOrEmpty(steamId)) return;
-            _profileCache.Remove(steamId);
-            _profileCacheAt.Remove(steamId);
+            _profileCache.Invalidate(steamId);
         }
 
         // 缓存是否仍在有效期内; 没有时间戳的老条目按过期处理
         private bool IsProfileCacheFresh(string steamId)
         {
-            float at;
-            if (!_profileCacheAt.TryGetValue(steamId, out at)) return false;
-            return Time.realtimeSinceStartup - at < ProfileCacheTtlSeconds;
+            return _profileCache.IsFresh(steamId);
         }
 
         // ===== PB 补传的 Steam 就绪等待 =====
@@ -175,58 +105,27 @@ namespace PeakCSR
         private const float StartupSyncCheckIntervalSeconds = 1f;
         private const float StartupSyncWaitMaxSeconds = 180f;
 
-        // 面板空缓存兜底拉取: 面板 0.2s 刷新一次, 必须有独立闸门
-        // 次数有硬上限, 退避指数增长, 避免云端持续故障时无限打点
-        private const float EnsureFetchBaseSeconds = 5f;
-        private const int EnsureFetchMaxAttempts = 5;
-        private float _lastEnsureLeaderboardAt = -999f;
-        private float _lastEnsureHistoryAt = -999f;
-        private int _ensureLeaderboardAttempts;
-        private int _ensureHistoryAttempts;
-        // 服务端已明确返回空: 别再兜底重拉
-        private bool _leaderboardResolvedEmpty;
-        private bool _historyResolvedEmpty;
 
-        // 兜底拉取的下一次允许时刻: 基础间隔 × 2^n, 上限 60s
-        private float EnsureNextAllowedAt(float lastAt, int attempts)
+        // ===== 版本公告 (委托 VersionCheckService) =====
+        private VersionCheckService _versionCheck;
+
+        private VersionCheckService VersionCheck
         {
-            float wait = EnsureFetchBaseSeconds * Mathf.Pow(2f, Mathf.Max(0, attempts - 1));
-            if (wait > 60f) wait = 60f;
-            return lastAt + wait;
+            get { return _versionCheck ?? (_versionCheck = new VersionCheckService(this)); }
         }
 
-        // 兜底成功: 配额清零, 下次故障重新从 5s 起算
-        private void ResetEnsureQuota(bool leaderboard)
-        {
-            if (leaderboard)
-            {
-                _ensureLeaderboardAttempts = 0;
-                _lastEnsureLeaderboardAt = -999f;
-            }
-            else
-            {
-                _ensureHistoryAttempts = 0;
-                _lastEnsureHistoryAt = -999f;
-            }
-        }
+        // 供协作类取用底层客户端
+        internal CloudLadderClient Client { get { return _client; } }
 
-        // ===== 版本公告 =====
-        // 云端最新版本快照; 拉取失败时保持 null, 所有判定都按"未知"放行
-        private VersionCheckInfo _versionInfo;
-        private bool _versionCheckInFlight;
-        private float _lastVersionCheckAt = -999f;
-        // 公告拉取失败后的重试间隔
-        private const float VersionCheckRetrySeconds = 120f;
-
-        public IReadOnlyList<CloudRankEntry> Entries { get { return _entries; } }
-        public bool IsLoading { get { return _isLoading; } }
+        public IReadOnlyList<CloudRankEntry> Entries { get { return _leaderboard.Items; } }
+        public bool IsLoading { get { return _leaderboard.Loading; } }
         public CloudStatusView Status { get { return _cloudStatus; } }
         public long LastRefreshedAtMs { get { return _lastRefreshedAtMs; } }
-        public IReadOnlyList<CsrHistoryEntry> History { get { return _history; } }
-        public bool HistoryLoading { get { return _historyLoading; } }
+        public IReadOnlyList<CsrHistoryEntry> History { get { return _history.Items; } }
+        public bool HistoryLoading { get { return _history.Loading; } }
         public CloudProfile MyProfile { get { return _myProfile; } }
         // 云端版本公告快照 (可能为 null, 表示尚未成功拉取)
-        public VersionCheckInfo VersionInfo { get { return _versionInfo; } }
+        public VersionCheckInfo VersionInfo { get { return _versionCheck != null ? _versionCheck.VersionInfo : null; } }
 
         // 兼容外观: 旧 UI 读取的本地化文案 (由 StatusView 现渲染, 不再持久化存文案)
         public string CloudStatus
@@ -254,6 +153,20 @@ namespace PeakCSR
         {
             _client = client;
             _profile = profile;
+            _versionCheck = new VersionCheckService(this);
+            _pendingQueue = new PendingReportQueue(this);
+        }
+
+        // 待补传队列 (委托 PendingReportQueue)
+        private PendingReportQueue Queue
+        {
+            get { return _pendingQueue ?? (_pendingQueue = new PendingReportQueue(this)); }
+        }
+
+        // 协作类写回统一状态
+        internal void SetCloudStatus(CloudStatusView view)
+        {
+            _cloudStatus = view;
         }
 
         private void Awake()
@@ -262,7 +175,7 @@ namespace PeakCSR
         }
 
         // 云端权威结算完成后在聊天框播报一次, 让玩家明确知道分数已入账
-        private static void AnnounceCloudSettled(int elo, string verifyMethod)
+        internal static void AnnounceCloudSettled(int elo, string verifyMethod)
         {
             try
             {
@@ -280,7 +193,7 @@ namespace PeakCSR
         // 退出前再落一次盘: 条目可能在 Update 里改过 Attempts
         private void OnApplicationQuit()
         {
-            SavePendingReports();
+            Queue.SavePendingReports();
             // PB 待补传队列也必须落盘, 否则退出后这批 PB 永远上不了云
             PersonalBestService pb = PersonalBestService.Instance;
             if (pb != null) pb.FlushOnQuit();
@@ -289,7 +202,7 @@ namespace PeakCSR
         private void Start()
         {
             // 先把上次退出时没送出去的战报捡回来, 再谈拉取
-            LoadPendingReports();
+            Queue.LoadPendingReports();
 
             // 启动阶段缓存必然为空, 用非强制刷新
             RefreshLeaderboard(false);
@@ -302,193 +215,26 @@ namespace PeakCSR
             RefreshVersionCheck(false);
         }
 
-        // ===== 版本公告拉取 =====
+        // ===== 版本公告 (委托 VersionCheckService) =====
 
         // 主动刷新版本公告, force=false 时刚查过就跳过
-        public void RefreshVersionCheck(bool force = false)
-        {
-            if (_client == null || !_client.IsCloudConfigured()) return;
-            if (_versionCheckInFlight) return;
-            if (!force && Time.realtimeSinceStartup - _lastVersionCheckAt < VersionCheckRetrySeconds) return;
-            StartCoroutine(FetchVersionCheckRoutine());
-        }
-
-        private IEnumerator FetchVersionCheckRoutine()
-        {
-            _versionCheckInFlight = true;
-            _lastVersionCheckAt = Time.realtimeSinceStartup;
-            try
-            {
-                yield return _client.FetchVersionCheck(delegate (VersionCheckInfo info)
-                {
-                    // 失败时保留上一次的成功结果, 不要把它清成未知
-                    if (info == null) return;
-                    try
-                    {
-                        EvaluateVersionInfo(info);
-                        _versionInfo = info;
-                    }
-                    catch (Exception ex)
-                    {
-                        PcsrLog.LogWarning("[PeakCSR] 评估版本公告失败: " + ex.Message);
-                    }
-                });
-            }
-            finally
-            {
-                // 异常逃逸会让 _versionCheckInFlight 永久为 true, 公告再也不会刷新
-                _versionCheckInFlight = false;
-            }
-        }
-
-        // 用云端公告 + 本机版本算出联机状态
-        private static void EvaluateVersionInfo(VersionCheckInfo info)
-        {
-            string mine = Plugin.PluginVersion;
-            info.State = VersionCheckInfo.StateUnknown;
-
-            // 协议版本不一致同样按"需更新"处理
-            if (info.ProtocolVersion > 0
-                && info.ProtocolVersion != PcsrProtocol.CurrentProtocolVersion)
-            {
-                info.State = VersionCheckInfo.StateBlocked;
-                PcsrLog.LogWarning("[PeakCSR] 云端协议版本 " + info.ProtocolVersion
-                    + " 与本机 " + PcsrProtocol.CurrentProtocolVersion + " 不一致，需更新模组。");
-                return;
-            }
-
-            if (string.IsNullOrEmpty(info.MinSupported)) return;
-
-            if (PcsrSemVer.IsLower(mine, info.MinSupported))
-            {
-                info.State = VersionCheckInfo.StateBlocked;
-                PcsrLog.LogWarning("[PeakCSR] 本机版本 " + mine + " 低于云端要求 "
-                    + info.MinSupported + "，已阻止联机。");
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(info.Latest) && PcsrSemVer.IsLower(mine, info.Latest))
-            {
-                info.State = VersionCheckInfo.StateOutdated;
-                PcsrLog.LogInfo("[PeakCSR] 有新版本可用: 本机 " + mine + " -> 最新 " + info.Latest);
-                return;
-            }
-
-            info.State = VersionCheckInfo.StateOk;
-        }
+        public void RefreshVersionCheck(bool force = false) { VersionCheck.Refresh(force); }
 
         // 供 MatchCoordinator 排队前置判断: 返回非空字符串表示应当拦截并展示该提示
-        public string BlockReasonForQueue()
-        {
-            VersionCheckInfo info = _versionInfo;
-            if (info == null || !info.IsBlocked) return null;
-            return CsrLoc.T("status.version_outdated_block", info.MinSupported);
-        }
+        public string BlockReasonForQueue() { return VersionCheck.BlockReasonForQueue(); }
 
-        // 云端公告的最低版本下限; 未拿到公告或公告没给下限时返回空串
-        // 握手时转交给对手, 让云端不可达的一侧也能被约束
-        private string _cachedMinSupported = "";
-        private VersionCheckInfo _cachedMinSupportedFrom;
+        public string MinSupported { get { return VersionCheck.MinSupported; } }
 
-        public string MinSupported
-        {
-            get
-            {
-                VersionCheckInfo info = _versionInfo;
-                if (info == null) return "";
-                // 同一个公告对象 -> 直接复用上次算好的结果
-                if (ReferenceEquals(info, _cachedMinSupportedFrom)) return _cachedMinSupported;
-                _cachedMinSupportedFrom = info;
-                _cachedMinSupported = PcsrVersionGate.Sanitize(info.MinSupported);
-                return _cachedMinSupported;
-            }
-        }
+        // ===== 待补传队列 (委托 PendingReportQueue) =====
 
-        // ===== 待补传队列持久化 =====
-        // 队列内容在每次增删后立刻落盘: 条目极少 (个位数), 写入开销可忽略
-        private void LoadPendingReports()
-        {
-            List<PendingReportStore.Record> records = PendingReportStore.Load();
-            if (records.Count == 0) return;
+        // 战报在重试窗口内未结算时由 CloudLadderClient 回调登记
+        public void EnqueuePendingReport(MatchReportRequest request) { Queue.EnqueuePendingReport(request); }
 
-            int restored = 0;
-            for (int i = 0; i < records.Count; i++)
-            {
-                PendingReportStore.Record r = records[i];
-                // 同一场 (房间 + 种子) 只保留一条
-                bool duplicated = false;
-                for (int j = 0; j < _pendingReports.Count; j++)
-                {
-                    if (_pendingReports[j].InviteCode == r.InviteCode && _pendingReports[j].Seed == r.Seed)
-                    {
-                        duplicated = true;
-                        break;
-                    }
-                }
-                if (duplicated) continue;
+        public int PendingReportCount { get { return Queue.Count; } }
+        public int DroppedReportCount { get { return Queue.DroppedReportCount; } }
 
-                // realtimeSinceStartup 跨进程无意义: 用 -1 而不是 0
-                _pendingReports.Add(new PendingReport
-                {
-                    InviteCode = r.InviteCode,
-                    OpponentSteamId = r.OpponentSteamId,
-                    OpponentName = r.OpponentName,
-                    OpponentElo = r.OpponentElo,
-                    WinnerSteamId = r.WinnerSteamId,
-                    Seed = r.Seed,
-                    LevelIndex = r.LevelIndex,
-                    Ascent = r.Ascent,
-                    Format = (PcsrRuleFormat)r.Format,
-                    Route = r.Route,
-                    DurationMs = r.DurationMs,
-                    MyProgress = r.MyProgress,
-                    OppProgress = r.OppProgress,
-                    IsVoid = r.IsVoid,
-                    VoidReason = r.VoidReason ?? "",
-                    // 跨进程恢复的条目重置尝试计数
-                    Attempts = 0,
-                    // 沿用磁盘里的首次登记时间: 重启不应该把已经等了很久的局"洗白"
-                    FirstSeenUnixSec = r.FirstSeenUnixSec > 0 ? r.FirstSeenUnixSec : NowUnixSec(),
-                    NextAttemptAt = -1f
-                });
-                restored++;
-            }
-            if (restored > 0)
-            {
-                PcsrLog.LogInfo("[PeakCSR] 已从磁盘恢复 " + restored + " 条待补传战报。");
-                _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Pending };
-            }
-        }
-
-        private void SavePendingReports()
-        {
-            List<PendingReportStore.Record> records = new List<PendingReportStore.Record>();
-            for (int i = 0; i < _pendingReports.Count; i++)
-            {
-                PendingReport e = _pendingReports[i];
-                records.Add(new PendingReportStore.Record
-                {
-                    FirstSeenUnixSec = e.FirstSeenUnixSec,
-                    InviteCode = e.InviteCode,
-                    OpponentSteamId = e.OpponentSteamId,
-                    OpponentName = e.OpponentName,
-                    OpponentElo = e.OpponentElo,
-                    WinnerSteamId = e.WinnerSteamId,
-                    Seed = e.Seed,
-                    LevelIndex = e.LevelIndex,
-                    Ascent = e.Ascent,
-                    Format = (int)e.Format,
-                    Route = e.Route,
-                    DurationMs = e.DurationMs,
-                    MyProgress = e.MyProgress,
-                    OppProgress = e.OppProgress,
-                    IsVoid = e.IsVoid,
-                    VoidReason = e.VoidReason,
-                    Attempts = e.Attempts
-                });
-            }
-            PendingReportStore.Save(records);
-        }
+        // 把队列里到期的战报逐条重投 (只跑一个协程, 避免并发互踩)
+        public void DrainPendingReports() { Queue.Drain(); }
 
         // PB 积压的周期补推
         private const float PendingPbRetrySeconds = 300f;
@@ -522,22 +268,14 @@ namespace PeakCSR
             TickStartupSync();
 
             // 待补传队列的定时驱动 (比协程更好控: 玩家在任意界面都在补传)
-            if (_pendingReports.Count == 0 || _pendingDrainRunning) return;
-            float now = Time.realtimeSinceStartup;
-            for (int i = 0; i < _pendingReports.Count; i++)
-            {
-                if (now >= _pendingReports[i].NextAttemptAt) { DrainPendingReports(); break; }
-            }
+            Queue.TickDue();
         }
 
         private void TickLoadingWatchdog()
         {
             float now = Time.realtimeSinceStartup;
-            if (_isLoading && _leaderboardLoadingSince > 0f
-                && now - _leaderboardLoadingSince > LoadingWatchdogSeconds)
+            if (_leaderboard.CheckWatchdog(now, LoadingWatchdogSeconds))
             {
-                _isLoading = false;
-                _leaderboardLoadingSince = -1f;
                 if (_cloudStatus.Kind == CloudStatusKind.Loading)
                 {
                     _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Error, Detail = "timeout" };
@@ -546,11 +284,8 @@ namespace PeakCSR
                     + "s 未返回，已强制解除加载态，可手动刷新重试。");
             }
 
-            if (_historyLoading && _historyLoadingSince > 0f
-                && now - _historyLoadingSince > LoadingWatchdogSeconds)
+            if (_history.CheckWatchdog(now, LoadingWatchdogSeconds))
             {
-                _historyLoading = false;
-                _historyLoadingSince = -1f;
                 PcsrLog.LogWarning("[PeakCSR] 历史战绩拉取超过 " + Mathf.RoundToInt(LoadingWatchdogSeconds)
                     + "s 未返回，已强制解除加载态。");
             }
@@ -568,9 +303,7 @@ namespace PeakCSR
         // 版本公告的定时重拉
         private void TickVersionCheck()
         {
-            if (_versionCheckInFlight) return;
-            if (Time.realtimeSinceStartup - _lastVersionCheckAt < VersionCheckRetrySeconds) return;
-            RefreshVersionCheck(false);
+            VersionCheck.TickVersionCheck();
         }
 
         // 等 Steam 身份就绪后补一次启动首轮拉取
@@ -595,7 +328,7 @@ namespace PeakCSR
 
             _startupSyncDone = true;
             // 早期那次若已成功就不必再打一枪, 失败/为空才强制重拉
-            if (_entries.Count == 0 || _cloudStatus.Kind == CloudStatusKind.Error)
+            if (_leaderboard.Count == 0 || _cloudStatus.Kind == CloudStatusKind.Error)
             {
                 RefreshLeaderboard(true);
             }
@@ -603,228 +336,6 @@ namespace PeakCSR
             RefreshHistory(true);
         }
 
-        // 战报在重试窗口内未结算时由 CloudLadderClient 回调登记
-        // integrity 只在内存里保留
-        public void EnqueuePendingReport(
-            string inviteCode, string opponentSteamId, string opponentName, int opponentElo,
-            string winnerSteamId, int seed, int levelIndex, int ascent, PcsrRuleFormat format, int route,
-            long durationMs, float myProgress01, float oppProgress01, bool isVoid, string voidReason,
-            MatchIntegritySummary integrity = null)
-        {
-            if (string.IsNullOrEmpty(inviteCode) || string.IsNullOrEmpty(opponentSteamId)) return;
-            // 同一场 (房间+种子) 只留一条, 重复登记直接刷新时间戳
-            for (int i = 0; i < _pendingReports.Count; i++)
-            {
-                PendingReport e = _pendingReports[i];
-                if (e.InviteCode == inviteCode && e.Seed == seed)
-                {
-                    e.NextAttemptAt = Time.realtimeSinceStartup + PendingRetryDelay(e.Attempts);
-                    // 首次登记可能没赶上摘要, 后续重试才拿到: 有值就补上
-                    if (integrity != null && integrity.Present) e.Integrity = integrity;
-                    SavePendingReports();
-                    return;
-                }
-            }
-            _pendingReports.Add(new PendingReport
-            {
-                InviteCode = inviteCode,
-                OpponentSteamId = opponentSteamId,
-                OpponentName = opponentName,
-                OpponentElo = opponentElo,
-                WinnerSteamId = winnerSteamId,
-                Seed = seed,
-                LevelIndex = levelIndex,
-                Ascent = ascent,
-                Format = format,
-                Route = route,
-                DurationMs = durationMs,
-                MyProgress = myProgress01,
-                OppProgress = oppProgress01,
-                IsVoid = isVoid,
-                VoidReason = voidReason ?? "",
-                Integrity = integrity,
-                Attempts = 0,
-                FirstSeenUnixSec = NowUnixSec(),
-                NextAttemptAt = Time.realtimeSinceStartup + PendingRetryDelay(0)
-            });
-            _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Pending };
-            PcsrLog.LogInfo("[PeakCSR] 战报已登记待补传队列 (共 " + _pendingReports.Count + " 条)。");
-            SavePendingReports();
-        }
-
-        public int PendingReportCount { get { return _pendingReports.Count; } }
-
-        // 队列里最久的一条 pending 已经等待了多少秒; 空队列返回 0
-        private float OldestPendingAgeSeconds()
-        {
-            long now = NowUnixSec();
-            float oldest = 0f;
-            for (int i = 0; i < _pendingReports.Count; i++)
-            {
-                PendingReport e = _pendingReports[i];
-                // 首次登记时刻缺失 (老存档没有该列) 时按当前时间补记
-                if (e.FirstSeenUnixSec <= 0) e.FirstSeenUnixSec = now;
-                long age = now - e.FirstSeenUnixSec;
-                if (age < 0) age = 0;
-                if (age > oldest) oldest = age;
-            }
-            return oldest;
-        }
-
-        // 队列里是否还有"仍在密集撮合阶段"的条目
-        private bool AllPendingPollsExhausted()
-        {
-            for (int i = 0; i < _pendingReports.Count; i++)
-            {
-                if (_pendingReports[i].VerifyPolls < VerifyPollSeconds.Length) return false;
-            }
-            return true;
-        }
-
-        public int DroppedReportCount { get { return _droppedReportCount; } }
-
-        // 把队列里到期的战报逐条重投 (只跑一个协程, 避免并发互踩)
-        public void DrainPendingReports()
-        {
-            if (!IsCloudConfigured()) return;
-            if (_pendingDrainRunning) return;
-            if (_pendingReports.Count == 0) return;
-            StartCoroutine(DrainPendingReportsRoutine());
-        }
-
-        private IEnumerator DrainPendingReportsRoutine()
-        {
-            _pendingDrainRunning = true;
-            // 本轮是否有过结算: 只在有成功时才刷榜单/历史
-            bool anySettledThisRound = false;
-            try
-            {
-                float now = Time.realtimeSinceStartup;
-                // 拷贝一份快照, 回调里可能改动队列
-                List<PendingReport> batch = new List<PendingReport>();
-                for (int i = 0; i < _pendingReports.Count; i++)
-                {
-                    if (_pendingReports[i].NextAttemptAt <= now) batch.Add(_pendingReports[i]);
-                }
-
-                for (int i = 0; i < batch.Count; i++)
-                {
-                    PendingReport e = batch[i];
-                    e.Attempts++;
-
-                    CloudLadderClient.ReportResult delivered = null;
-                    // useRetryLadder: false —— 队列只管单次请求, 重投节奏由 Attempts/NextAttemptAt 控制
-                    yield return _client.ReportMatch(
-                        e.InviteCode, e.OpponentSteamId, e.OpponentName, e.OpponentElo, e.WinnerSteamId,
-                        e.Seed, e.LevelIndex, e.Ascent, e.Format, e.Route, e.DurationMs,
-                        e.MyProgress, e.OppProgress, e.IsVoid, e.VoidReason,
-                        r => { delivered = r; }, false, null, e.Integrity);
-
-                    if (delivered != null && delivered.HasAuthoritativeElo)
-                    {
-                        _pendingReports.Remove(e);
-                        SavePendingReports();
-                        ClearReportFailureStreak();
-                        // 与首投路径同一口径: 有权威档案快照就整份收敛,
-                        // 只覆盖分数会在这里留下"ELO 跟云端、胜负跟本地"的分裂
-                        if (!ApplySettledAuthoritative(delivered.Profile, delivered.AuthElo))
-                        {
-                            // 分数不可信: 队列条目已移除 (云端确实结算了), 但不污染本地档案
-                            PcsrLog.LogWarning("[PeakCSR] 待补传战报补发结算但权威分不可信，保留本地档案。");
-                            continue;
-                        }
-                        _cloudStatus = new CloudStatusView
-                        {
-                            Kind = delivered.IsVoid ? CloudStatusKind.Voided : CloudStatusKind.Settled,
-                            Elo = delivered.AuthElo,
-                            Detail = delivered.VerifyMethod
-                        };
-                        PcsrLog.LogInfo("[PeakCSR] 待补传战报补发成功 (" + delivered.VerifyMethod + ") -> ELO " + delivered.AuthElo);
-                        AnnounceCloudSettled(delivered.AuthElo, delivered.VerifyMethod);
-                        // 刷新推迟到整轮结束
-                        anySettledThisRound = true;
-                        continue;
-                    }
-
-                    if (delivered == null || delivered.Failed)
-                    {
-                        NoteReportFailure();
-                        // 投递彻底失败: 退回长间隔重试, 不能按"已受理"节奏高频轮询
-                        e.CloudAccepted = false;
-                    }
-                    else
-                    {
-                        // 云端给了可解析响应 (哪怕是 pending): 链路是通的, 失败连击到此为止
-                        ClearReportFailureStreak();
-                        e.CloudAccepted = true;
-                    }
-
-                    if (!e.CloudAccepted)
-                    {
-                        // 网络层失败: 沿用指数退避, 且不计入"待核验轮询"额度
-                        if (e.Attempts >= MaxPendingAttempts)
-                        {
-                            _pendingReports.Remove(e);
-                            SavePendingReports();
-                            _droppedReportCount++;
-                            PcsrLog.LogWarning("[PeakCSR] 待补传战报重试 " + e.Attempts + " 次仍失败，已放弃 (房间 " + e.InviteCode
-                                + ")。本局本地分已生效, 但云端未认账, 总放弃数: " + _droppedReportCount + "。");
-                            continue;
-                        }
-                        e.NextAttemptAt = Time.realtimeSinceStartup + PendingRetryDelay(e.Attempts);
-                        SavePendingReports();
-                        continue;
-                    }
-
-                    // 云端已受理但还没结算: 用较密的节奏去撮合对手的上报
-                    if (e.VerifyPolls >= VerifyPollSeconds.Length)
-                    {
-                        // 轮询额度用完: 降级到长间隔继续挂着, 直到玩家退出或达到总上限
-                        if (e.Attempts >= MaxPendingAttempts)
-                        {
-                            _pendingReports.Remove(e);
-                            SavePendingReports();
-                            _droppedReportCount++;
-                            PcsrLog.LogWarning("[PeakCSR] 待补传战报重试 " + e.Attempts + " 次仍失败，已放弃 (房间 " + e.InviteCode
-                                + ")。本局本地分已生效, 但云端未认账, 总放弃数: " + _droppedReportCount + "。");
-                            continue;
-                        }
-                        e.NextAttemptAt = Time.realtimeSinceStartup + PendingRetryDelay(e.Attempts);
-                    }
-                    else
-                    {
-                        float wait = VerifyPollSeconds[e.VerifyPolls];
-                        e.VerifyPolls++;
-                        e.NextAttemptAt = Time.realtimeSinceStartup + wait;
-                        PcsrLog.LogInfo("[PeakCSR] 待核验轮询 " + e.VerifyPolls + "/" + VerifyPollSeconds.Length
-                            + " (房间 " + e.InviteCode + ")，" + Mathf.CeilToInt(wait) + "s 后再试探撮合。");
-                    }
-                    SavePendingReports();
-                }
-
-                // 本轮有成功就顺手把整轮缓存刷一次, 失败时完全不刷新:
-                // 榜单/历史在离线期间刷新只会白白消耗请求且注定失败
-                if (anySettledThisRound)
-                {
-                    // 补传成功是"云端刚被打通"的最可靠信号, 顺手把积压的 PB 推上去
-                    SyncPendingPbs();
-                    RefreshLeaderboard();
-                    RefreshHistory(true);
-                }
-            }
-            finally
-            {
-                _pendingDrainRunning = false;
-            }
-        }
-
-        // 指数退避
-        private static float PendingRetryDelay(int attempt)
-        {
-            if (attempt <= 1) return PendingRetryBaseSeconds;
-            float delay = PendingRetryBaseSeconds * (float)System.Math.Pow(2, attempt - 1);
-            return delay > PendingRetryMaxSeconds ? PendingRetryMaxSeconds : delay;
-        }
 
         public bool IsCloudConfigured()
         {
@@ -834,29 +345,14 @@ namespace PeakCSR
         // 玩家在手册里切换接入点后调用
         public void ResetForEndpointSwitch()
         {
-            _isLoading = false;
-            _leaderboardLoadingSince = -1f;
-            _historyLoading = false;
-            _historyLoadingSince = -1f;
-            _historyForcePending = false;
             _myProfileLoading = false;
             _myProfileLoadingSince = -1f;
-            _versionCheckInFlight = false;
-            _lastVersionCheckAt = -999f;
+            VersionCheck.ResetForEndpointSwitch();
 
             // 旧接入点的数据全部作废, 否则会误以为新节点已有数据
-            _entries.Clear();
-            _history.Clear();
-            _leaderboardResolvedEmpty = false;
-            _historyResolvedEmpty = false;
+            _leaderboard.ResetForEndpointSwitch();
+            _history.ResetForEndpointSwitch();
             _profileCache.Clear();
-            _profileCacheAt.Clear();
-
-            // 兜底配额一并重置, 允许新节点重新尝试
-            _ensureLeaderboardAttempts = 0;
-            _ensureHistoryAttempts = 0;
-            _lastEnsureLeaderboardAt = -999f;
-            _lastEnsureHistoryAt = -999f;
 
             _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Loading };
             PcsrLog.LogInfo("[PeakCSR] 接入点切换: 已清空旧接入点缓存与在途状态，准备重拉。");
@@ -888,38 +384,6 @@ namespace PeakCSR
             }
         }
 
-        // ===== 云端可达性熔断与提示 =====
-        private void NoteReportFailure()
-        {
-            _consecutiveReportFailures++;
-            if (_consecutiveReportFailures < CloudUnreachableWarnThreshold) return;
-            if (_cloudUnreachableAnnounced) return;
-
-            _cloudUnreachableAnnounced = true;
-            _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Error, Detail = "cloud_unreachable" };
-            PcsrLog.LogWarning("[PeakCSR] 连续 " + _consecutiveReportFailures
-                + " 次无法连接云端天梯，本局分数暂时只在本机生效，稍后会自动补传。");
-            TryAnnounceCloudUnreachable();
-        }
-
-        private void ClearReportFailureStreak()
-        {
-            _consecutiveReportFailures = 0;
-            _cloudUnreachableAnnounced = false;
-        }
-
-        private static void TryAnnounceCloudUnreachable()
-        {
-            try
-            {
-                MatchCoordinator coordinator = MatchCoordinator.Instance;
-                if (coordinator == null) return;
-                coordinator.Gateway.PushSystemChat(CsrLoc.T("cloud.unreachable"));
-            }
-            catch
-            {
-            }
-        }
 
         public static string FormatRefreshClockStatic(long utcMs)
         {
@@ -927,29 +391,18 @@ namespace PeakCSR
         }
 
         // 面板缓存为空时的兜底拉取 (打开菜单/面板时调用)
-        // 最多重试 EnsureFetchMaxAttempts 次, 间隔指数退避; 用完就交给手动刷新
         public void EnsureLeaderboardLoaded()
         {
-            if (!IsCloudConfigured() || _isLoading) return;
-            if (_entries.Count > 0 || _leaderboardResolvedEmpty) return;
-            if (_ensureLeaderboardAttempts >= EnsureFetchMaxAttempts) return;
-            float now = Time.realtimeSinceStartup;
-            if (now < EnsureNextAllowedAt(_lastEnsureLeaderboardAt, _ensureLeaderboardAttempts)) return;
-            _lastEnsureLeaderboardAt = now;
-            _ensureLeaderboardAttempts++;
+            if (!IsCloudConfigured()) return;
+            if (!_leaderboard.TryBeginEnsureFetch()) return;
             StartCoroutine(FetchLeaderboardRoutine());
         }
 
         // 战绩缓存为空时的兜底拉取 (打开面板时调用), 同样有上限与退避
         public void EnsureHistoryLoaded()
         {
-            if (!IsCloudConfigured() || _historyLoading) return;
-            if (_history.Count > 0 || _historyResolvedEmpty) return;
-            if (_ensureHistoryAttempts >= EnsureFetchMaxAttempts) return;
-            float now = Time.realtimeSinceStartup;
-            if (now < EnsureNextAllowedAt(_lastEnsureHistoryAt, _ensureHistoryAttempts)) return;
-            _lastEnsureHistoryAt = now;
-            _ensureHistoryAttempts++;
+            if (!IsCloudConfigured()) return;
+            if (!_history.TryBeginEnsureFetch()) return;
             StartCoroutine(FetchHistoryRoutine());
         }
 
@@ -962,33 +415,19 @@ namespace PeakCSR
                 _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Unconfigured };
                 return;
             }
-            // 防止连点刷新导致多个协程并发覆盖 _entries
-            if (_isLoading) return;
+            // 防止连点刷新导致多个协程并发覆盖条目
+            if (_leaderboard.Loading) return;
             if (force)
             {
-                if (!AllowForceRefresh(ref _lastForceLeaderboardAt)) return;
+                if (!_leaderboard.TryStartForceRefresh()) return;
                 // 玩家主动刷新: 重置兜底配额, 允许再试一轮
-                ResetEnsureQuota(true);
+                _leaderboard.ResetEnsureQuota();
             }
-            else if (Time.realtimeSinceStartup - _lastLeaderboardFetchAt < LeaderboardStaleSeconds)
+            else if (!_leaderboard.IsStale)
             {
                 return;
             }
             StartCoroutine(FetchLeaderboardRoutine());
-        }
-
-        // 强制刷新的最小间隔: 人手连点与连点器都在这里被削平
-        private const float ForceRefreshMinSeconds = 3f;
-        private float _lastForceLeaderboardAt = -999f;
-        private float _lastForceHistoryAt = -999f;
-
-        // 冷却内拒绝; 放行时记录本次时刻
-        private static bool AllowForceRefresh(ref float lastAt)
-        {
-            float now = Time.realtimeSinceStartup;
-            if (now - lastAt < ForceRefreshMinSeconds) return false;
-            lastAt = now;
-            return true;
         }
 
         public void SyncMyCloudProfile()
@@ -1147,18 +586,13 @@ namespace PeakCSR
         // 用云端 history 行的权威 ELO 覆盖战报里的本地乐观值
         private static void ApplyCloudEloVerdict(CsrPostMatchData data, CsrHistoryEntry h)
         {
-            if (data == null || h == null) return;
-            // 云端没有有效分数时保留归档原值, 不要凭空写成 0
-            if (h.EloAfter <= 0) return;
-            data.OldElo = h.EloBefore;
-            data.NewElo = h.EloAfter;
-            data.TotalDelta = h.Delta;
+            PostMatchReportBuilder.ApplyCloudEloVerdict(data, h);
         }
 
         // 结算应答落地后的战报校正
         private void ApplySettledVerdictToPostMatch(int authElo)
         {
-            CsrPostMatchData data = PostMatchReportView.LastPostMatch;
+            CsrPostMatchData data = PostMatchSnapshotStore.Last;
             if (data == null) return;
             if (authElo <= 0) return;
 
@@ -1168,7 +602,7 @@ namespace PeakCSR
                 data.CloudSettled = true;
                 data.AuthNewElo = authElo;
                 data.CloudDrift = false;
-                PostMatchReportView.RepaintFromData();
+                EventBus.PublishPostMatchRepaint();
                 return;
             }
 
@@ -1201,7 +635,7 @@ namespace PeakCSR
                     + data.OldElo + " -> " + authElo
                     + " (" + (data.TotalDelta >= 0 ? "+" : "") + data.TotalDelta + ")");
             }
-            PostMatchReportView.RepaintFromData();
+            EventBus.PublishPostMatchRepaint();
         }
 
         private IEnumerator FetchReportDetailRoutine(CsrHistoryEntry entry, Action<CsrPostMatchData, string> onDone)
@@ -1292,109 +726,68 @@ namespace PeakCSR
         // 用历史行拼出基础战报 (无分段): 这是"云端也没存分段"时的最终降级
         private static CsrPostMatchData BuildReportFromHistory(CsrHistoryEntry h)
         {
-            return new CsrPostMatchData
-            {
-                IWon = h.Won,
-                IsVoid = h.IsVoid,
-                OpponentName = h.OpponentName,
-                InviteCode = h.InviteCode,
-                LevelIndex = h.LevelIndex,
-                BiomeLabel = h.BiomeLabel,
-                Seed = h.Seed,
-                Ascent = h.Ascent,
-                Format = (PcsrRuleFormat)h.Format,
-                OldElo = h.EloBefore,
-                NewElo = h.EloAfter,
-                TotalDelta = h.Delta,
-                // 云端只存了总变动与胜者完赛用时, 明细项由本地归档补;
-                // 这里不带进度就无法声称登顶, 因此不当成有效成绩
-                SelfSummited = h.Won && h.DurationMs > 0 && h.MyProgress >= 0.999f,
-                MyTotalMs = h.Won || h.IsVoid ? h.DurationMs : 0L,
-                MyProgress = h.MyProgress,
-                OppProgress = h.OppProgress
-            };
+            return PostMatchReportBuilder.BuildReportFromHistory(h);
         }
 
         // 把云端分段套到战报上; 段名真值就是群系英文名, 无需额外映射
         private static void ApplyCloudSplits(CsrPostMatchData data, List<CloudSplitDto> mine, List<CloudSplitDto> theirs)
         {
-            if (data == null || mine == null) return;
-            data.Splits.Clear();
-
-            // 对手单段耗时先按"对手自己的顺序"算好
-            long oppPrev = 0L;
-            Dictionary<string, long> oppSegByKey = new Dictionary<string, long>(StringComparer.Ordinal);
-            if (theirs != null)
-            {
-                for (int k = 0; k < theirs.Count; k++)
-                {
-                    CloudSplitDto o = theirs[k];
-                    if (o == null || string.IsNullOrEmpty(o.Key)) continue;
-                    long oseg = o.CumMs - oppPrev;
-                    // 同段重复出现时保留先到的那个 (云端已按顺序存)
-                    if (!oppSegByKey.ContainsKey(o.Key)) oppSegByKey[o.Key] = oseg > 0 ? oseg : 0L;
-                    oppPrev = o.CumMs;
-                }
-            }
-
-            long myPrev = 0L;
-            for (int i = 0; i < mine.Count; i++)
-            {
-                CloudSplitDto m = mine[i];
-                if (m == null) continue;
-                CsrSplitRow row = new CsrSplitRow
-                {
-                    Key = m.Key ?? "",
-                    Label = BiomeSegmenter.LocalizeKey(m.Key),
-                    MyMs = m.CumMs,
-                    MyEstimated = m.Estimated,
-                    MyReached = m.Reached,
-                    IsFinal = i == mine.Count - 1
-                };
-                long seg = m.CumMs - myPrev;
-                row.MySegMs = seg > 0 ? seg : 0L;
-                myPrev = m.CumMs;
-
-                // 对手分段按段名对齐
-                if (theirs != null)
-                {
-                    for (int k = 0; k < theirs.Count; k++)
-                    {
-                        CloudSplitDto o = theirs[k];
-                        if (o == null || !string.Equals(o.Key, m.Key, StringComparison.Ordinal)) continue;
-                        row.OppMs = o.CumMs;
-                        row.OppEstimated = o.Estimated;
-                        row.OppReached = o.Reached;
-                        long oseg;
-                        if (oppSegByKey.TryGetValue(o.Key, out oseg)) row.OppSegMs = oseg;
-                        break;
-                    }
-                }
-                data.Splits.Add(row);
-            }
+            PostMatchReportBuilder.ApplyCloudSplits(data, mine, theirs);
         }
 
         // 拉取自己的云端历史战绩，按时间戳判过期, 只有"刚拉过且没过期"才跳过
         public void RefreshHistory(bool force = false)
         {
             if (!IsCloudConfigured()) return;
-            if (_historyLoading)
+            if (_history.Loading)
             {
                 // 结算刚落地时正在跑的请求可能读到的是结算前的历史, 必须补一次而不是丢掉
-                if (force) _historyForcePending = true;
+                if (force) _history.ForcePending = true;
                 return;
             }
             // 玩家主动刷新同样走最小间隔
             if (force)
             {
-                if (!AllowForceRefresh(ref _lastForceHistoryAt)) return;
-                ResetEnsureQuota(false);
+                if (!_history.TryStartForceRefresh()) return;
+                _history.ResetEnsureQuota();
             }
-            else if (Time.realtimeSinceStartup - _lastHistoryFetchAt < HistoryStaleSeconds)
+            else if (!_history.IsStale)
             {
                 return;
             }
             StartCoroutine(FetchHistoryRoutine());
+        }
+
+        // 拉取全服速通榜 (由 PbBoardView 按当前筛选调用)
+        public void FetchPbBoard(string kind, int subKey, int playstyle, bool average,
+            Action<PbBoardResult> onDone)
+        {
+            if (_client == null || !IsCloudConfigured())
+            {
+                PbBoardResult r = new PbBoardResult();
+                r.Ok = false;
+                r.Error = "cloud_unconfigured";
+                if (onDone != null) onDone(r);
+                return;
+            }
+            StartCoroutine(FetchPbBoardRoutine(kind, subKey, playstyle, average, onDone));
+        }
+
+        private IEnumerator FetchPbBoardRoutine(string kind, int subKey, int playstyle, bool average,
+            Action<PbBoardResult> onDone)
+        {
+            PbBoardResult result = null;
+            yield return _client.FetchPbBoard(kind, subKey, playstyle, average, delegate (PbBoardResult r)
+            {
+                result = r;
+            });
+            if (result == null)
+            {
+                result = new PbBoardResult();
+                result.Ok = false;
+                result.Error = "request_failed";
+            }
+            if (onDone != null) onDone(result);
         }
 
         // 拉取任意玩家档案 (天梯行点选查看)
@@ -1407,7 +800,7 @@ namespace PeakCSR
             }
 
             CloudProfile cached;
-            bool hasCache = _profileCache.TryGetValue(steamId, out cached) && cached != null;
+            bool hasCache = _profileCache.TryGet(steamId, out cached) && cached != null;
 
             if (!IsCloudConfigured())
             {
@@ -1433,7 +826,7 @@ namespace PeakCSR
         public CloudProfile CachedProfile(string steamId)
         {
             CloudProfile p;
-            if (!string.IsNullOrEmpty(steamId) && _profileCache.TryGetValue(steamId, out p)) return p;
+            if (!string.IsNullOrEmpty(steamId) && _profileCache.TryGet(steamId, out p)) return p;
             return null;
         }
 
@@ -1470,37 +863,36 @@ namespace PeakCSR
         // 上传玩家自选的偏好档案 (保留云端昵称不变)
         public void PushFavoriteProfile(int favoriteMap, int favoriteAscent, int favoriteFormat)
         {
-            int disliked = LocalDislikedMap();
-            PushProfileInternal(favoriteMap, disliked, favoriteAscent, favoriteFormat, "", true, LocalCountry(), null);
+            PushProfileInternal(new ProfilePushRequest
+            {
+                FavoriteMap = favoriteMap,
+                DislikedMap = LocalDislikedMap(),
+                FavoriteAscent = favoriteAscent,
+                FavoriteFormat = favoriteFormat,
+                Nickname = "",
+                KeepNickname = true,
+                Country = LocalCountry()
+            });
         }
 
         // 修改 PCSR 昵称, 空串 = 沿用 Steam 昵称
         public void PushNickname(string nickname, int favoriteMap, int favoriteAscent, int favoriteFormat, Action<bool, string> onDone)
         {
-            PushProfileInternal(favoriteMap, LocalDislikedMap(), favoriteAscent, favoriteFormat, nickname, false, LocalCountry(), onDone);
+            PushProfileInternal(new ProfilePushRequest
+            {
+                FavoriteMap = favoriteMap,
+                DislikedMap = LocalDislikedMap(),
+                FavoriteAscent = favoriteAscent,
+                FavoriteFormat = favoriteFormat,
+                Nickname = nickname,
+                KeepNickname = false,
+                Country = LocalCountry(),
+                OnDone = onDone
+            });
         }
 
-        // pushNickname = false 表示本次完全不碰昵称
-        public void PushProfile(int favoriteMap, int favoriteAscent, int favoriteFormat, string nickname, Action<bool, string> onDone)
-        {
-            PushProfileInternal(favoriteMap, LocalDislikedMap(), favoriteAscent, favoriteFormat, nickname, false, LocalCountry(), onDone);
-        }
-
-        // 带 dislikedMap 的完整版本 (档案卡保存偏好时用)
-        public void PushProfile(int favoriteMap, int dislikedMap, int favoriteAscent, int favoriteFormat,
-            string nickname, bool keepNickname, Action<bool, string> onDone)
-        {
-            PushProfileInternal(favoriteMap, dislikedMap, favoriteAscent, favoriteFormat, nickname, keepNickname,
-                LocalCountry(), onDone);
-        }
-
-        // 带国籍的完整版本 (偏好页改国籍时用)
-        public void PushProfile(int favoriteMap, int dislikedMap, int favoriteAscent, int favoriteFormat,
-            string country, string nickname, bool keepNickname, Action<bool, string> onDone)
-        {
-            PushProfileInternal(favoriteMap, dislikedMap, favoriteAscent, favoriteFormat, nickname, keepNickname,
-                country, onDone);
-        }
+        // 档案推送唯一入口: 入参走命令对象, 取代原先 4 个位置参数重载
+        public void PushProfile(ProfilePushRequest request) { PushProfileInternal(request); }
 
         // 从本地档案读"最讨厌群系", 失败按未设置
         private static int LocalDislikedMap()
@@ -1531,17 +923,29 @@ namespace PeakCSR
         }
 
         // keepNickname: 明确告诉云端"这次不要动昵称"。
-        private void PushProfileInternal(int favoriteMap, int dislikedMap, int favoriteAscent, int favoriteFormat,
-            string nickname, bool keepNickname, string country, Action<bool, string> onDone)
+        private void PushProfileInternal(ProfilePushRequest request)
         {
+            if (request == null) return;
             if (!IsCloudConfigured())
             {
-                if (onDone != null) onDone(false, "cloud_unconfigured");
+                if (request.OnDone != null) request.OnDone(false, "cloud_unconfigured");
                 return;
             }
-            string effectiveNick = keepNickname ? "" : (nickname ?? "");
-            StartCoroutine(PushProfileRoutine(favoriteMap, dislikedMap, favoriteAscent, favoriteFormat,
-                effectiveNick, keepNickname, country, onDone));
+            // 缺省字段按本地档案补全, 调用方不必逐个赋值
+            if (request.DislikedMap < -1) request.DislikedMap = LocalDislikedMap();
+            if (string.IsNullOrEmpty(request.Country)) request.Country = LocalCountry();
+            string effectiveNick = request.KeepNickname ? "" : (request.Nickname ?? "");
+            StartCoroutine(PushProfileRoutine(new ProfilePushRequest
+            {
+                FavoriteMap = request.FavoriteMap,
+                DislikedMap = request.DislikedMap,
+                FavoriteAscent = request.FavoriteAscent,
+                FavoriteFormat = request.FavoriteFormat,
+                Nickname = effectiveNick,
+                KeepNickname = request.KeepNickname,
+                Country = request.Country,
+                OnDone = request.OnDone
+            }));
         }
 
         // 自己的档案卡入口: 云端没有档案时也要能打开(用于预先起昵称)
@@ -1614,114 +1018,28 @@ namespace PeakCSR
             }
         }
 
-        public void SubmitSignedMatchReport(
-            string inviteCode,
-            string opponentSteamId,
-            string opponentName,
-            int opponentElo,
-            string winnerSteamId,
-            int seed,
-            int levelIndex,
-            int ascent,
-            PcsrRuleFormat format,
-            int route,
-            long durationMs,
-            float myProgress01,
-            float oppProgress01)
+        // request.MySplits: 我方分段快照 (可选). 随战报一起上送, 存入 match_splits 供回看
+        public void SubmitSignedMatchReport(MatchReportRequest request)
         {
-            SubmitSignedMatchReport(inviteCode, opponentSteamId, opponentName, opponentElo, winnerSteamId,
-                seed, levelIndex, ascent, format, route, durationMs, myProgress01, oppProgress01, false, "");
-        }
-
-        // isVoid = true 时上报作废局 (断线无法确认结果), 双方都不加减分
-        public void SubmitSignedMatchReport(
-            string inviteCode,
-            string opponentSteamId,
-            string opponentName,
-            int opponentElo,
-            string winnerSteamId,
-            int seed,
-            int levelIndex,
-            int ascent,
-            PcsrRuleFormat format,
-            int route,
-            long durationMs,
-            float myProgress01,
-            float oppProgress01,
-            bool isVoid,
-            string voidReason)
-        {
-            SubmitSignedMatchReport(inviteCode, opponentSteamId, opponentName, opponentElo, winnerSteamId,
-                seed, levelIndex, ascent, format, route, durationMs, myProgress01, oppProgress01,
-                isVoid, voidReason, null);
-        }
-
-        // mySplits: 我方分段快照 (可选). 随战报一起上送, 存入 match_splits 供回看
-        public void SubmitSignedMatchReport(
-            string inviteCode,
-            string opponentSteamId,
-            string opponentName,
-            int opponentElo,
-            string winnerSteamId,
-            int seed,
-            int levelIndex,
-            int ascent,
-            PcsrRuleFormat format,
-            int route,
-            long durationMs,
-            float myProgress01,
-            float oppProgress01,
-            bool isVoid,
-            string voidReason,
-            List<CloudSplitDto> mySplits)
-        {
-            SubmitSignedMatchReport(inviteCode, opponentSteamId, opponentName, opponentElo, winnerSteamId,
-                seed, levelIndex, ascent, format, route, durationMs, myProgress01, oppProgress01,
-                isVoid, voidReason, mySplits, null);
-        }
-
-        // integrity: RANKED RunSentinel 摘要 (可选, 不参与签名)
-        public void SubmitSignedMatchReport(
-            string inviteCode,
-            string opponentSteamId,
-            string opponentName,
-            int opponentElo,
-            string winnerSteamId,
-            int seed,
-            int levelIndex,
-            int ascent,
-            PcsrRuleFormat format,
-            int route,
-            long durationMs,
-            float myProgress01,
-            float oppProgress01,
-            bool isVoid,
-            string voidReason,
-            List<CloudSplitDto> mySplits,
-            MatchIntegritySummary integrity)
-        {
-            if (!IsCloudConfigured() || string.IsNullOrEmpty(inviteCode) || string.IsNullOrEmpty(opponentSteamId)) return;
-            if (integrity != null && integrity.Present)
+            if (request == null) return;
+            if (!IsCloudConfigured() || string.IsNullOrEmpty(request.InviteCode) || string.IsNullOrEmpty(request.OpponentSteamId)) return;
+            if (request.Integrity != null && request.Integrity.Present)
             {
                 // 留痕即可: 云端会独立重算 Suspicious, 本地结论只用于观测
-                PcsrLog.LogInfo("[PeakCSR] 本局完整性摘要: suspicious=" + integrity.Suspicious
-                    + " blocking=" + integrity.Blocking
-                    + " ticks=" + integrity.FlaggedTicks + "/" + integrity.TotalTicks
-                    + " clock=" + integrity.ClockRatio.ToString("F3")
-                    + (string.IsNullOrEmpty(integrity.Reason) ? "" : " reason=" + integrity.Reason));
+                PcsrLog.LogInfo("[PeakCSR] 本局完整性摘要: suspicious=" + request.Integrity.Suspicious
+                    + " blocking=" + request.Integrity.Blocking
+                    + " ticks=" + request.Integrity.FlaggedTicks + "/" + request.Integrity.TotalTicks
+                    + " clock=" + request.Integrity.ClockRatio.ToString("F3")
+                    + (string.IsNullOrEmpty(request.Integrity.Reason) ? "" : " reason=" + request.Integrity.Reason));
             }
-            StartCoroutine(ReportMatchRoutine(inviteCode, opponentSteamId, opponentName, opponentElo, winnerSteamId,
-                seed, levelIndex, ascent, format, route, durationMs, myProgress01, oppProgress01,
-                isVoid, voidReason, mySplits, integrity));
+            StartCoroutine(ReportMatchRoutine(request));
         }
 
         // ===== 协程实现 =====
 
         private IEnumerator FetchLeaderboardRoutine()
         {
-            _isLoading = true;
-            _leaderboardLoadingSince = Time.realtimeSinceStartup;
-            _lastLeaderboardFetchAt = Time.realtimeSinceStartup;
+            _leaderboard.BeginFetch();
             _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Loading };
             bool done = false;
             try
@@ -1729,7 +1047,7 @@ namespace PeakCSR
                 yield return _client.FetchLeaderboard(delegate (List<CloudRankEntry> entries, long refreshedAt, string error)
                 {
                     done = true;
-                    _isLoading = false;
+                    _leaderboard.MarkCallbackDone();
                     if (error != null)
                     {
                         _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Error, Detail = error };
@@ -1737,13 +1055,9 @@ namespace PeakCSR
                     }
                     try
                     {
-                        _entries.Clear();
-                        if (entries != null) _entries.AddRange(entries);
-                        _leaderboardResolvedEmpty = _entries.Count == 0;
-                        // 拉成功就把兜底配额还回去
-                        ResetEnsureQuota(true);
+                        _leaderboard.ApplyLoaded(entries);
                         _lastRefreshedAtMs = refreshedAt;
-                        _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Updated, Count = _entries.Count };
+                        _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Updated, Count = _leaderboard.Count };
                     }
                     catch (Exception ex)
                     {
@@ -1756,8 +1070,7 @@ namespace PeakCSR
             finally
             {
                 // 无论成功/失败/异常都要放开, 否则后续刷新全被挡回
-                _isLoading = false;
-                _leaderboardLoadingSince = -1f;
+                _leaderboard.EndFetch();
             }
             if (!done && _cloudStatus.Kind == CloudStatusKind.Loading)
             {
@@ -1821,7 +1134,7 @@ namespace PeakCSR
 
             _myProfile = p;
             CacheProfile(steamId, p);
-            if (_pendingReports.Count > 0)
+            if (Queue.HasPending)
             {
                 // 未结算的对局会让云端权威分暂时落后于本地乐观分, 此时立刻采纳会造成
                 // "先回落、补传成功后又弹回"的数字跳动, 所以短窗口内先不采纳分数/战绩
@@ -1829,12 +1142,12 @@ namespace PeakCSR
                 _profile.ApplyCloudPreferences(
                     p.FavoriteMap, p.DislikedMap, p.FavoriteAscent, p.FavoriteFormat, p.Country);
 
-                float oldestAge = OldestPendingAgeSeconds();
-                if (oldestAge >= PendingConvergeAgeSeconds && AllPendingPollsExhausted())
+                float oldestAge = Queue.OldestPendingAgeSeconds();
+                if (oldestAge >= PendingConvergeAgeSeconds && Queue.AllPendingPollsExhausted())
                 {
                     if (_profile.ApplyCloudAuthoritativeElo(p.Elo))
                     {
-                        PcsrLog.LogWarning("[PeakCSR] 有 " + _pendingReports.Count
+                        PcsrLog.LogWarning("[PeakCSR] 有 " + Queue.Count
                             + " 局待云端核验且最久已达 " + Mathf.RoundToInt(oldestAge)
                             + "s，判定不会补回，采纳云端权威分 " + p.Elo
                             + " ELO (胜负统计保留本地)。");
@@ -1842,7 +1155,7 @@ namespace PeakCSR
                 }
                 else
                 {
-                    PcsrLog.LogInfo("[PeakCSR] 有 " + _pendingReports.Count
+                    PcsrLog.LogInfo("[PeakCSR] 有 " + Queue.Count
                         + " 局待云端核验 (最久 " + Mathf.RoundToInt(oldestAge)
                         + "s)，本轮不采纳云端权威分数 (保留本地结算结果 " + _profile.Record.Elo
                         + " ELO，偏好字段已合并)。");
@@ -1903,9 +1216,7 @@ namespace PeakCSR
         {
             string steamId = SafeSteamId();
             if (string.IsNullOrEmpty(steamId)) yield break;
-            _historyLoading = true;
-            _historyLoadingSince = Time.realtimeSinceStartup;
-            _lastHistoryFetchAt = Time.realtimeSinceStartup;
+            _history.BeginFetch();
 
             bool ok = false;
             try
@@ -1917,11 +1228,7 @@ namespace PeakCSR
                     if (!ok) return;
                     try
                     {
-                        _history.Clear();
-                        _history.AddRange(list);
-                        _historyResolvedEmpty = _history.Count == 0;
-                        // 拉成功就把兜底配额还回去
-                        ResetEnsureQuota(false);
+                        _history.ApplyLoaded(list);
                     }
                     catch (Exception ex)
                     {
@@ -1932,30 +1239,37 @@ namespace PeakCSR
             }
             finally
             {
-                _historyLoading = false;
-                _historyLoadingSince = -1f;
+                _history.EndFetch();
             }
             if (!ok) PcsrLog.LogInfo("[PeakCSR] 历史战绩拉取失败，保留上一次的结果。");
 
             // 加载期间被压下的强制刷新, 无条件补跑一次
-            if (_historyForcePending)
+            if (_history.ForcePending)
             {
-                _historyForcePending = false;
+                _history.ForcePending = false;
                 StartCoroutine(FetchHistoryRoutine());
             }
         }
 
-        private IEnumerator PushProfileRoutine(
-            int favoriteMap, int dislikedMap, int favoriteAscent, int favoriteFormat,
-            string nickname, bool keepNickname, string country, Action<bool, string> onDone)
+        private IEnumerator PushProfileRoutine(ProfilePushRequest request)
         {
             bool ok = false;
             string errCode = "";
-            yield return _client.PushProfile(favoriteMap, dislikedMap, favoriteAscent, favoriteFormat, nickname, keepNickname,
-                country, delegate (bool success, string error)
+            Action<bool, string> onDone = request.OnDone;
+            yield return _client.PushProfile(new ProfilePushRequest
             {
-                ok = success;
-                errCode = error;
+                FavoriteMap = request.FavoriteMap,
+                DislikedMap = request.DislikedMap,
+                FavoriteAscent = request.FavoriteAscent,
+                FavoriteFormat = request.FavoriteFormat,
+                Nickname = request.Nickname,
+                KeepNickname = request.KeepNickname,
+                Country = request.Country,
+                OnDone = delegate (bool success, string error)
+                {
+                    ok = success;
+                    errCode = error;
+                }
             });
 
             if (ok)
@@ -1967,18 +1281,12 @@ namespace PeakCSR
             if (onDone != null) onDone(ok, errCode);
         }
 
-        private IEnumerator ReportMatchRoutine(
-            string inviteCode, string opponentSteamId, string opponentName, int opponentElo,
-            string winnerSteamId, int seed, int levelIndex, int ascent, PcsrRuleFormat format, int route,
-            long durationMs, float myProgress01, float oppProgress01, bool isVoid, string voidReason,
-            List<CloudSplitDto> mySplits, MatchIntegritySummary integrity)
+        private IEnumerator ReportMatchRoutine(MatchReportRequest request)
         {
             CloudLadderClient.ReportResult delivered = null;
             // 回调是否真的给过结果: 用它决定协程末尾要不要兜底成 Pending
             bool callbackReturned = false;
-            yield return _client.ReportMatch(inviteCode, opponentSteamId, opponentName, opponentElo,
-                winnerSteamId, seed, levelIndex, ascent, format, route, durationMs, myProgress01, oppProgress01,
-                isVoid, voidReason,
+            yield return _client.ReportMatch(request,
                 delegate (CloudLadderClient.ReportResult r)
                 {
                     callbackReturned = true;
@@ -1995,11 +1303,11 @@ namespace PeakCSR
                         _cloudStatus = new CloudStatusView { Kind = CloudStatusKind.Error, Detail = "report_failed" };
                         PcsrLog.LogWarning("[PeakCSR] 战报上报失败，已转入待补传队列，稍后自动补发。");
                         // 连续失败达到阈值时升级为"云端不可达"提示
-                        NoteReportFailure();
+                        Queue.NoteReportFailure();
                         return;
                     }
                     // 云端给了可解析响应就说明链路是通的, 失败连击到此为止
-                    ClearReportFailureStreak();
+                    Queue.ClearReportFailureStreak();
                     // 云端已受理但在等对手/待上游核验 (pending_opponent_or_upstream):
                     // 这种响应没有权威分, 绝不能拿去覆盖本地档案
                     if (!r.HasAuthoritativeElo)
@@ -2037,7 +1345,7 @@ namespace PeakCSR
                     RefreshHistory(true);
                     // 结算落地后把本轮刷新的 PB 推上去 (只推"更快了"的那几条)
                     SyncPendingPbs();
-                }, true, mySplits, integrity);
+                }, true);
 
             if (delivered == null)
             {
@@ -2051,14 +1359,14 @@ namespace PeakCSR
             else
             {
                 // 结算成功后立刻再尝试把队列里其它待补传的局推掉
-                DrainPendingReports();
+                Queue.Drain();
             }
         }
 
         // ===== 辅助 =====
 
         // 结算应答的权威档案落地
-        private bool ApplySettledAuthoritative(CloudProfile snapshot, int authElo)
+        internal bool ApplySettledAuthoritative(CloudProfile snapshot, int authElo)
         {
             if (snapshot != null)
             {

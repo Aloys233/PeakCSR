@@ -575,15 +575,24 @@ namespace PeakCSR
             {
                 snap.CurrentBiome = "NADIR";
             }
-            else if (snap.SplitsJson != null && snap.SplitsJson.Count > 0)
+            else
             {
-                // 只报最近一个已通过的群系或当前场景已知群系, 严守盲打不剧透后续原则
-                snap.CurrentBiome = ResolveCurrentReachedBiome(s, snap.SplitsJson);
-            }
-            else if (s.Format != PcsrRuleFormat.BiomeSprint)
-            {
-                // 全山局开局起跑必然在海岸 SHORE (无剧透风险)
-                snap.CurrentBiome = "SHORE";
+                // 优先取玩家当前所在段: 跨段瞬间就能切到新群系标签
+                string sceneBiome = ResolveSceneCurrentBiome(s);
+                if (!string.IsNullOrEmpty(sceneBiome))
+                {
+                    snap.CurrentBiome = sceneBiome;
+                }
+                else if (snap.SplitsJson != null && snap.SplitsJson.Count > 0)
+                {
+                    // 回退: 最近一个已通过的群系, 严守盲打不剧透后续原则
+                    snap.CurrentBiome = ResolveCurrentReachedBiome(s, snap.SplitsJson);
+                }
+                else if (s.Format != PcsrRuleFormat.BiomeSprint)
+                {
+                    // 全山局开局起跑必然在海岸 SHORE (无剧透风险)
+                    snap.CurrentBiome = "SHORE";
+                }
             }
 
             Character local = null;
@@ -627,6 +636,27 @@ namespace PeakCSR
                 JObject last = splits[splits.Count - 1] as JObject;
                 string lastKey = last != null && last["k"] != null ? last["k"].ToString() : "";
                 return lastKey ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        // 当前场景所在段, 仅上报玩家已经身处其中的群系, 不剧透后续未到达段
+        private static string ResolveSceneCurrentBiome(MatchSession s)
+        {
+            try
+            {
+                if (s == null) return "";
+                if (s.State != CsMatchState.Running && s.State != CsMatchState.Finished) return "";
+                MountainProgressHandler handler = MountainProgressHandler.Instance;
+                if (handler == null || handler.progressPoints == null) return "";
+                int seg = (int)MapHandler.CurrentSegmentNumber;
+                if (seg < 0 || seg >= handler.progressPoints.Length) return "";
+                MountainProgressHandler.ProgressPoint p = handler.progressPoints[seg];
+                if (p == null) return "";
+                return SplitCapturePatch.ResolveCaptureKey(p.title);
             }
             catch
             {

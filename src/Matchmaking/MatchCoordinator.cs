@@ -164,6 +164,8 @@ namespace PeakCSR
         // 由 PairVoteManager 在"发起投票/收到投票"时调用, 覆盖 30 秒投票期
         public void LockRerollFlow(float seconds) { Rematch.LockRerollFlow(seconds); }
 
+        public void ClearRerollFlowLock() { Rematch.ClearRerollFlowLock(); }
+
         // 拦截换图期间的流程变更, 返回 true 表示已拦下
         //
         // 面板每次重绘都可能走一遍 setter, 提示必须节流, 否则聊天框会被同一条刷屏
@@ -830,6 +832,9 @@ namespace PeakCSR
             PcsrPlaystyle safePlaystyle = Playstyles.Clamp(_preferredPlaystyle);
             _currentSession = new MatchSession(Gateway, format, safeAscent, rated,
                 Time.realtimeSinceStartup, NotifyStateChanged, safePlaystyle);
+            _currentSession.AttachSettlement(Settlement);
+            // 新会话已接管匹配流程, 上一局的换图流程锁不再需要
+            Rematch.ClearRerollFlowLock();
             _currentSession.StrictRulesetJoin = strictRuleset;
             _currentSession.PendingFormat = format;
             _currentSession.PendingAscent = safeAscent;
@@ -865,6 +870,8 @@ namespace PeakCSR
             if (session == null) return;
             if (!ReferenceEquals(session, _currentSession)) return;
 
+            // 正在重新搜索: 允许玩家随时取消匹配
+            Rematch.ClearRerollFlowLock();
             session.StatusMessage = CsrLoc.T("status.reroll_mismatch_requeue");
             Gateway.PushSystemChat(CsrLoc.T("chat.reroll.mismatch_requeue"));
             try
@@ -952,6 +959,8 @@ namespace PeakCSR
                 s.Splits.Clear();
             }
             _currentSession = null;
+            // 会话销毁: 旧局遗留的换图流程锁必须一起清掉, 否则会卡住下次取消/匹配
+            Rematch.ClearRerollFlowLock();
             // 会话销毁 = 不再排队/不再对局: 立刻主动下线
             if (Presence != null) Presence.ReportOffline();
         }

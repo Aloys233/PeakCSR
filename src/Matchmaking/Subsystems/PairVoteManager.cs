@@ -134,6 +134,7 @@ namespace PeakCSR
             if (Time.realtimeSinceStartup < st.Deadline) return;
 
             st.Reset();
+            ClearVoteFlowLockIfIdle(session);
             session.StatusMessage = CsrLoc.T(profile.StatusTimeoutKey);
             PcsrLog.LogInfo("[PeakCSR] " + profile.Label + "投票超时（30秒），继续当前比赛。");
             _gw.PushSystemChat(CsrLoc.T(profile.ChatTimeoutKey));
@@ -185,6 +186,7 @@ namespace PeakCSR
             if (Time.realtimeSinceStartup >= st.Deadline)
             {
                 st.Reset();
+                ClearVoteFlowLockIfIdle(session);
                 session.StatusMessage = CsrLoc.T(profile.StatusTimeoutKey);
                 PcsrLog.LogInfo("[PeakCSR] " + profile.Label + "投票已到期，本次回应按超时处理。");
                 _gw.PushSystemChat(CsrLoc.T(profile.ChatTimeoutKey));
@@ -197,6 +199,7 @@ namespace PeakCSR
             if (!accept)
             {
                 st.Reset();
+                ClearVoteFlowLockIfIdle(session);
                 _gw.SendChat(kind == PairVoteKind.Reroll ? PcsrProtocol.EncodeVoteNo() : PcsrProtocol.EncodeDrawNo());
                 session.StatusMessage = CsrLoc.T(profile.StatusDeclinedKey);
                 _gw.PushSystemChat(CsrLoc.T(profile.ChatDeclinedKey));
@@ -246,6 +249,7 @@ namespace PeakCSR
             if (session == null) return;
             PairVoteProfile profile = ProfileOf(kind);
             session.Vote(kind).Reset();
+            ClearVoteFlowLockIfIdle(session);
             session.StatusMessage = CsrLoc.T(profile.StatusDeclinedKey);
             PcsrLog.LogInfo("[PeakCSR] 对手拒绝了" + profile.Label + "投票。");
             _gw.PushSystemChat(CsrLoc.T(profile.ChatDeclinedKey));
@@ -290,14 +294,23 @@ namespace PeakCSR
                 _owner.ArmRematchExpectation(session.OpponentSteamId, session.Format, session.Ascent,
                     session.IsRatedMatch, session.Playstyle);
             }
-            // 换图需要锁到重排窗口; 平局只回主菜单, 锁到回城那一刻即可
-            _owner.LockRerollFlow(profile.ArmRematchExpectation
+            // 换图有期望对手时才需要锁到重排窗口; 对手未知/平局只锁到回城那一刻
+            bool hasRematchExpect = profile.ArmRematchExpectation && _owner.HasRematchExpectation;
+            _owner.LockRerollFlow(hasRematchExpect
                 ? MatchSession.RematchExpectWindowSeconds
                 : MatchSession.RematchLeaveDelaySeconds);
 
             // 作废结算: 幂等, 已出结论时内部直接返回
             _owner.Settlement.ConcludeVoid(session, CsrLoc.T(profile.VoidReasonKey));
             session.Notify();
+        }
+
+        // 投票已无进行中的票且不在回城延迟期: 立刻解除流程锁, 允许玩家取消/操作
+        private void ClearVoteFlowLockIfIdle(MatchSession session)
+        {
+            if (session == null) return;
+            if (session.AnyVoteActive || session.VoteLeaveArmed) return;
+            _owner.ClearRerollFlowLock();
         }
     }
 }

@@ -24,19 +24,23 @@ var (
 	biomeKeyPattern = regexp.MustCompile(`^[A-Za-z0-9 _\-]{1,24}$`)
 )
 
-// 允许透传的异常状态键名（与 PEAK 原版状态一一对应，压缩为短键以省流）
+// 允许透传的异常状态键名（与 CharacterAfflictions.STATUSTYPE 0..14 一一对应）
 var allowedStatusKeys = map[string]struct{}{
-	"inj": {}, // 受伤 Injury
-	"hun": {}, // 饥饿 Hunger
-	"poi": {}, // 中毒 Poison
-	"cld": {}, // 寒冷 Cold
-	"hot": {}, // 灼热 Hot
-	"drw": {}, // 困倦 Drowsy
-	"cur": {}, // 诅咒 Curse
-	"wt":  {}, // 负重 Weight
-	"thn": {}, // 荆棘 Thorns
-	"spr": {}, // 孢子 Spores
-	"web": {}, // 蛛网/粘液 Web
+	"inj":  {}, // 0 受伤 Injury
+	"hun":  {}, // 1 饥饿 Hunger
+	"cld":  {}, // 2 寒冷 Cold
+	"poi":  {}, // 3 中毒 Poison
+	"crab": {}, // 4 螃蟹 Crab
+	"cur":  {}, // 5 诅咒 Curse
+	"drw":  {}, // 6 困倦 Drowsy
+	"wt":   {}, // 7 负重 Weight
+	"hot":  {}, // 8 高温 Hot
+	"thn":  {}, // 9 荆棘 Thorns
+	"spr":  {}, // 10 孢子 Spores
+	"web":  {}, // 11 蛛网 Web
+	"arr":  {}, // 12 箭伤 Arrow
+	"pet":  {}, // 13 石化 Petrify
+	"fly":  {}, // 14 捕蝇草 FlyTrap
 }
 
 // PushPayload 是游戏客户端发往 POST /api/live/push 的实时上报载荷。
@@ -100,6 +104,7 @@ type ItemSlot struct {
 type InvPayload struct {
 	Selected int         `json:"sel"`
 	HasBag   bool        `json:"hasBag,omitempty"`
+	Held     *ItemSlot   `json:"held,omitempty"`
 	Slots    []*ItemSlot `json:"slots,omitempty"`
 	Bag      []*ItemSlot `json:"bag,omitempty"`
 }
@@ -361,6 +366,7 @@ func sanitizeInv(inv *InvPayload) *InvPayload {
 	out := &InvPayload{
 		Selected: clampInt(inv.Selected, -1, MaxSlots-1),
 		HasBag:   inv.HasBag,
+		Held:     sanitizeItemSlot(inv.Held),
 	}
 	if len(inv.Slots) > 0 {
 		n := len(inv.Slots)
@@ -458,6 +464,10 @@ func cloneInv(inv *InvPayload) *InvPayload {
 		return nil
 	}
 	cp := &InvPayload{Selected: inv.Selected, HasBag: inv.HasBag}
+	if inv.Held != nil {
+		v := *inv.Held
+		cp.Held = &v
+	}
 	if len(inv.Slots) > 0 {
 		cp.Slots = make([]*ItemSlot, len(inv.Slots))
 		for i, sl := range inv.Slots {

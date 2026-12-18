@@ -199,7 +199,7 @@ export function renderItemSlotHtml(slot, { selected = false, mini = false } = {}
 
   if (meta.sprite) {
     const { url, x, y, tile, width, height } = meta.sprite;
-    const size = mini ? 24 : 32;
+    const size = mini ? 24 : 28;
     const scale = size / tile;
     const bgW = width > 0 ? `${(width * scale).toFixed(1)}px` : "auto";
     const bgH = height > 0 ? `${(height * scale).toFixed(1)}px` : "auto";

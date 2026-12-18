@@ -2,24 +2,29 @@ import { esc, flag, icon } from "../../core/dom.js";
 import { clockMs, integer, percent } from "../../core/format.js";
 import {
   ascentMultiplier, biomeByKey, formatInfo, PURE_BODY_MULTIPLIER,
-  SPRINT_FACTOR, tierInfo
+  resolveProgressSegments, SPRINT_FACTOR, tierInfo
 } from "../../core/game.js";
+import { renderSegmentedBar } from "../match/detail.js";
 import { gradePill } from "../../core/grade.js";
 import { renderItemSlotHtml } from "../../core/items.js";
 
-// PEAK 原版状态图标 (website/assets/status/*.png + CSS mask 原色着色)
+// PEAK 游戏本体真实序列化色卡 (PEAK_Data/level4 + resources.assets CharacterAfflictions.STATUSTYPE 0..14)
 const AFFLICTION_DEFS = [
-  { key: "inj", name: "受伤", color: "#FF5300", icon: "./assets/status/Injury.png" },
-  { key: "hun", name: "饥饿", color: "#FFBD16", icon: "./assets/status/Hunger.png" },
-  { key: "hot", name: "灼热", color: "#E1222C", icon: "./assets/status/Hot.png" },
-  { key: "drw", name: "困倦", color: "#FF5CA4", icon: "./assets/status/Drowsy.png" },
-  { key: "cld", name: "寒冷", color: "#00BCFF", icon: "./assets/status/Cold.png" },
-  { key: "poi", name: "中毒", color: "#A139FF", icon: "./assets/status/Poison.png" },
-  { key: "cur", name: "诅咒", color: "#7C3AED", icon: "./assets/status/Curse.png" },
-  { key: "spr", name: "孢子", color: "#B86B74", icon: "./assets/status/Spores.png" },
-  { key: "thn", name: "荆棘", color: "#8BA600", icon: "./assets/status/Thorns.png" },
-  { key: "web", name: "粘滞", color: "#CBD5E1", icon: "./assets/status/Web.png" },
-  { key: "wt", name: "负重", color: "#94A3B8", icon: "./assets/status/Weight.png" }
+  { key: "inj", name: "受伤", color: "#FF5300", shadow: "#A50F00", icon: "./assets/status/Injury.png" },
+  { key: "hun", name: "饥饿", color: "#FFBD16", shadow: "#A47700", icon: "./assets/status/Hunger.png" },
+  { key: "cld", name: "寒冷", color: "#00BCFF", shadow: "#0061BF", icon: "./assets/status/Cold.png" },
+  { key: "poi", name: "中毒", color: "#A139FF", shadow: "#76009D", icon: "./assets/status/Poison.png" },
+  { key: "crab", name: "螃蟹", color: "#E13542", shadow: "#98001A", icon: "./assets/status/Crab.png" },
+  { key: "cur", name: "诅咒", color: "#1B0043", shadow: "#635660", dark: true, icon: "./assets/status/Curse.png" },
+  { key: "drw", name: "困倦", color: "#FF5CA4", shadow: "#C531A1", icon: "./assets/status/Drowsy.png" },
+  { key: "wt", name: "负重", color: "#A65A1C", shadow: "#7B3A1F", icon: "./assets/status/Weight.png" },
+  { key: "hot", name: "高温", color: "#C80918", shadow: "#970021", icon: "./assets/status/Hot.png" },
+  { key: "thn", name: "荆棘", color: "#768E00", shadow: "#5F7135", icon: "./assets/status/Thorns.png" },
+  { key: "spr", name: "孢子", color: "#A65C63", shadow: "#7D4C72", icon: "./assets/status/Spores.png" },
+  { key: "web", name: "蛛网", color: "#E6E6E7", shadow: "#848484", icon: "./assets/status/Web.png" },
+  { key: "arr", name: "箭伤", color: "#D1A072", shadow: "#B27747", icon: "./assets/status/Arrow.png" },
+  { key: "pet", name: "石化", color: "#858CAB", shadow: "#171852", icon: "./assets/status/Petrify.png" },
+  { key: "fly", name: "捕蝇草", color: "#187B32", shadow: "#0A4F31", icon: "./assets/status/FlyTrap.png" }
 ];
 
 const EXTRA_STAMINA_ICON = "./assets/status/Stamina.png";
@@ -146,8 +151,8 @@ function renderStaminaBar(player) {
     const wNum = seg.value * scale;
     const w = wNum.toFixed(1);
     // 较宽的异常段内嵌一枚原版 PNG mask 小图标，还原 PEAK 体力条质感
-    const innerIcon = wNum >= 11 ? renderStatusMask(seg.icon, "live-aff-bar-ico") : "";
-    return `<span class="live-aff-seg" style="width:${w}%;background:${seg.color}">${innerIcon}</span>`;
+    const innerIcon = wNum >= 11 ? renderStatusMask(seg.icon, `live-aff-bar-ico${seg.dark ? " is-light" : ""}`) : "";
+    return `<span class="live-aff-seg" style="width:${w}%;--seg-fill:${seg.color};--seg-shadow:${seg.shadow}">${innerIcon}</span>`;
   }).join("");
 
   const chipItems = [];
@@ -155,7 +160,7 @@ function renderStaminaBar(player) {
     chipItems.push(`<span class="live-aff-chip is-extra" data-tip="额外体力 +${extra}%">${renderStatusMask(EXTRA_STAMINA_ICON)}<b class="mono">+${extra}</b></span>`);
   }
   for (const s of affSegs.slice(0, 4)) {
-    chipItems.push(`<span class="live-aff-chip" style="--aff-c:${s.color}" data-tip="${esc(s.name)} ${s.value}%">${renderStatusMask(s.icon)}<b class="mono">${s.value}</b></span>`);
+    chipItems.push(`<span class="live-aff-chip${s.dark ? " is-dark-aff" : ""}" style="--aff-c:${s.color};--aff-sh:${s.shadow}" data-tip="${esc(s.name)} ${s.value}%">${renderStatusMask(s.icon)}<b class="mono">${s.value}</b></span>`);
   }
   if (affSegs.length > 4) {
     chipItems.push(`<span class="live-aff-chip is-more mono">+${affSegs.length - 4}</span>`);
@@ -167,7 +172,7 @@ function renderStaminaBar(player) {
       <span class="live-stamina-label">体力 <strong class="mono">${main}%</strong>${extra > 0 ? `<em class="live-stamina-extra mono">+${extra}%</em>` : ""}</span>
       <span class="live-stamina-chips">${labelRight}</span>
     </div>
-    <div class="live-stamina-track" role="meter" aria-label="${esc(player.name)} 体力 ${main}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${main}">
+    <div class="live-stamina-track${main <= 0 ? " is-depleted" : ""}" role="meter" aria-label="${esc(player.name)} 体力 ${main}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${main}">
       <span class="live-stamina-main" style="width:${mainWidth}%"></span>
       ${affSegs.length ? `<span class="live-stamina-affs">${affHtml}</span>` : ""}
     </div>
@@ -185,12 +190,15 @@ function renderInventory(player) {
   }
 
   const sel = Number.isInteger(inv.sel) ? inv.sel : -1;
+  const hasHeld = Boolean(inv.held && typeof inv.held === "object" && (inv.held.k || inv.held.id !== undefined));
   const rawSlots = Array.isArray(inv.slots) ? inv.slots : [];
   const slotCount = Math.max(3, Math.min(4, rawSlots.length));
   const handSlots = [];
   for (let i = 0; i < slotCount; i += 1) {
-    handSlots.push(renderItemSlotHtml(rawSlots[i] || null, { selected: sel === i }));
+    handSlots.push(renderItemSlotHtml(rawSlots[i] || null, { selected: !hasHeld && sel === i }));
   }
+
+  const heldHtml = `<div class="live-held${hasHeld ? " has-item" : ""}" data-tip="${hasHeld ? "槽位外额外手持" : "槽位外额外手持 (空)"}"><span class="live-bag-tag">手持</span>${renderItemSlotHtml(hasHeld ? inv.held : null, { selected: hasHeld })}</div>`;
 
   let bagHtml = "";
   if (inv.hasBag) {
@@ -198,18 +206,41 @@ function renderInventory(player) {
     const bagItems = [];
     const bagCount = Math.max(4, Math.min(4, rawBag.length));
     for (let i = 0; i < bagCount; i += 1) {
-      bagItems.push(renderItemSlotHtml(rawBag[i] || null, { mini: true }));
+      bagItems.push(renderItemSlotHtml(rawBag[i] || null));
     }
-    bagHtml = `<div class="live-bag" data-tip="背包槽位"><span class="live-bag-tag">包</span><div class="live-bag-slots">${bagItems.join("")}</div></div>`;
+    bagHtml = `<div class="live-bag" data-tip="背包槽位"><span class="live-bag-tag">背包</span><div class="live-bag-slots">${bagItems.join("")}</div></div>`;
   }
 
   return `<div class="live-inv">
-    <div class="live-hand-slots" aria-label="${esc(player.name)} 手持物品栏">${handSlots.join("")}</div>
+    <div class="live-inv-main">
+      <div class="live-hand-slots" aria-label="${esc(player.name)} 物品栏">${handSlots.join("")}</div>
+      ${heldHtml}
+    </div>
     ${bagHtml}
   </div>`;
 }
 
-function renderPlayerPanel(match, player, sideIndex, stakeDelta) {
+// 仅依据双方已打卡分段与当前已到达群系构造多段群系进度条 (未到达段保持未知占位，不剧透后续路线)
+function resolveLiveSegments(match) {
+  const players = Array.isArray(match?.players) ? match.players : [];
+  const collectReached = (player) => {
+    const out = [];
+    for (const sp of Array.isArray(player?.splits) ? player.splits : []) {
+      if (sp?.k) out.push({ key: sp.k });
+    }
+    if (player?.biome) out.push({ key: player.biome });
+    return out;
+  };
+  return resolveProgressSegments(
+    { format: match?.format },
+    {
+      mySplits: collectReached(players[0]),
+      oppSplits: collectReached(players[1])
+    }
+  );
+}
+
+function renderPlayerPanel(match, player, sideIndex, stakeDelta, segments) {
   const isWinner = match.state === "finished" && match.winnerId && match.winnerId === player.steamId;
   const tier = tierInfo(player.tier);
   const biome = biomeByKey(player.biome);
@@ -245,6 +276,8 @@ function renderPlayerPanel(match, player, sideIndex, stakeDelta) {
     ? `<span class="live-stake mono" data-tip="本局若胜预计 ELO 涨幅">+${stakeDelta}</span>`
     : "";
 
+  const segSig = segments.map((s) => `${s.sig || "?"}:${s.ratio.toFixed(3)}`).join("|");
+
   return `<div class="live-player ${sideIndex === 0 ? "is-left" : "is-right"}${isWinner ? " is-winner" : ""}${Number(player.deaths) > 0 ? " is-fallen" : ""}" data-live-side="${sideIndex}">
     <div class="live-player-head">
       <div class="live-player-id">
@@ -260,9 +293,7 @@ function renderPlayerPanel(match, player, sideIndex, stakeDelta) {
     </div>
     <div class="live-progress-row">
       ${biomeBadge}
-      <div class="live-pbar" aria-label="攀爬进度 ${percent(progress)}">
-        <i style="width:${(progress * 100).toFixed(1)}%${biome ? `;--bar-c:${biome.hex}` : ""}"></i>
-      </div>
+      <div class="live-pbar-slot" data-seg-sig="${esc(segSig)}">${renderSegmentedBar(segments, progress, player.name || "匿名攀登者")}</div>
       <span class="live-progress-pct mono">${percent(progress)}</span>
     </div>
     <div class="live-pstates"${statusPills.length ? "" : " hidden"}>${statusPills.join("")}</div>
@@ -344,6 +375,7 @@ export function renderLiveMatchCard(match, { serverNow = Date.now(), expanded = 
   const maxElo = Math.max(integer(pA.elo, 1000), integer(pB.elo, 1000));
   const isFeatured = maxElo >= 1500 && match.state !== "finished";
   const stakes = estimateEloStakes(match, pA, pB);
+  const segments = resolveLiveSegments(match);
   const splitCount = Math.max(
     Array.isArray(pA.splits) ? pA.splits.length : 0,
     Array.isArray(pB.splits) ? pB.splits.length : 0
@@ -375,9 +407,9 @@ export function renderLiveMatchCard(match, { serverNow = Date.now(), expanded = 
       </div>
     </header>
     <div class="live-card-arena">
-      ${renderPlayerPanel(match, pA, 0, stakes?.winA)}
+      ${renderPlayerPanel(match, pA, 0, stakes?.winA, segments)}
       <div class="live-vs-divider" aria-hidden="true"><span>VS</span></div>
-      ${renderPlayerPanel(match, pB, 1, stakes?.winB)}
+      ${renderPlayerPanel(match, pB, 1, stakes?.winB, segments)}
     </div>
     <footer class="live-card-foot">
       <button type="button" class="live-splits-toggle" data-live-toggle="${esc(match.id)}" aria-expanded="${expanded ? "true" : "false"}">
@@ -484,7 +516,7 @@ function renderLiveBodyHtml(all, visible, status, expandedIds, serverNow) {
 }
 
 // 就地增量刷新卡片内部动态数据，避免重建卡片 DOM 导致闪烁、中断过渡或重置篝火动画
-function patchPlayerPanel(el, match, player, stakeDelta) {
+function patchPlayerPanel(el, match, player, stakeDelta, segments) {
   if (!el || !player) return;
   const isWinner = match.state === "finished" && match.winnerId && match.winnerId === player.steamId;
   el.classList.toggle("is-winner", Boolean(isWinner));
@@ -493,12 +525,29 @@ function patchPlayerPanel(el, match, player, stakeDelta) {
   const progress = Math.min(1, Math.max(0, Number(player.progress) || 0));
   const biome = biomeByKey(player.biome);
 
-  const pbar = el.querySelector(".live-pbar");
-  if (pbar) pbar.setAttribute("aria-label", `攀爬进度 ${percent(progress)}`);
-  const barFill = el.querySelector(".live-pbar i");
-  if (barFill) {
-    barFill.style.width = `${(progress * 100).toFixed(1)}%`;
-    if (biome) barFill.style.setProperty("--bar-c", biome.hex);
+  const pbarSlot = el.querySelector(".live-pbar-slot");
+  if (pbarSlot) {
+    const segSig = segments.map((s) => `${s.sig || "?"}:${s.ratio.toFixed(3)}`).join("|");
+    const segNodes = pbarSlot.querySelectorAll(".biome-pseg");
+    if (pbarSlot.dataset.segSig !== segSig || segNodes.length !== segments.length) {
+      pbarSlot.dataset.segSig = segSig;
+      pbarSlot.innerHTML = renderSegmentedBar(segments, progress, player.name || "匿名攀登者");
+    } else {
+      const pbar = pbarSlot.querySelector(".biome-pbar");
+      if (pbar) pbar.setAttribute("aria-label", `${player.name || "匿名攀登者"} 攀爬进度 ${percent(progress)}`);
+      segments.forEach((seg, i) => {
+        const node = segNodes[i];
+        if (!node) return;
+        const span = Math.max(0.0001, seg.end - seg.start);
+        const fill = Math.min(1, Math.max(0, (progress - seg.start) / span));
+        const fillPct = fill * 100;
+        node.classList.toggle("has-fill", fill > 0.001);
+        const fillEl = node.querySelector("i");
+        if (fillEl) fillEl.style.width = `${fillPct.toFixed(2)}%`;
+        const statusText = fill >= 0.999 ? "已通过" : fill <= 0.001 ? "未到达" : `段内 ${Math.round(fillPct)}%`;
+        node.setAttribute("data-tip-sub", `${player.name || "匿名攀登者"} · ${statusText}`);
+      });
+    }
   }
   const pctEl = el.querySelector(".live-progress-pct");
   if (pctEl) pctEl.textContent = percent(progress);
@@ -617,10 +666,11 @@ function patchMatchCard(card, match, serverNow) {
   }
 
   const stakes = estimateEloStakes(match, pA, pB);
+  const segments = resolveLiveSegments(match);
   const leftPanel = card.querySelector('[data-live-side="0"]');
   const rightPanel = card.querySelector('[data-live-side="1"]');
-  patchPlayerPanel(leftPanel, match, pA, stakes?.winA);
-  patchPlayerPanel(rightPanel, match, pB, stakes?.winB);
+  patchPlayerPanel(leftPanel, match, pA, stakes?.winA, segments);
+  patchPlayerPanel(rightPanel, match, pB, stakes?.winB, segments);
 
   const splitCount = Math.max(
     Array.isArray(pA.splits) ? pA.splits.length : 0,

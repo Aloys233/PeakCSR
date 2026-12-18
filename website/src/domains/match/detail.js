@@ -64,7 +64,7 @@ function alignSplits(leftSplits, rightSplits) {
 }
 
 // ===== 1. 上半部：真实锚点链占比 + 群系配色攀爬进度条 =====
-function renderSegmentedBar(segments, progress01, playerName) {
+export function renderSegmentedBar(segments, progress01, playerName) {
   const p = Math.min(1, Math.max(0, Number(progress01) || 0));
   const segsHtml = segments.map((seg) => {
     const span = Math.max(0.0001, seg.end - seg.start);

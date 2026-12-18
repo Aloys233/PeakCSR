@@ -851,20 +851,8 @@
 }
 .live-biome-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--b-c, var(--band-hi)); }
 .live-biome-pill.is-unknown { color: var(--text-tertiary); }
-.live-pbar {
-  height: 9px;
-  border-radius: 999px;
-  background: var(--pbar-dim-bg);
-  border: 1px solid var(--rule);
-  overflow: hidden;
-}
-.live-pbar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--bar-c, var(--band)), var(--accent-hi));
-  transition: width .35s ease;
-}
+.live-pbar-slot { min-width: 0; width: 100%; }
+.live-pbar-slot .biome-pseg i { transition: width .35s ease; }
 .live-progress-pct {
   font-size: 12px;
   font-weight: 800;
@@ -899,7 +887,7 @@
   color: var(--text-tertiary);
 }
 .live-stamina-label strong { color: var(--ink); margin-left: 3px; }
-.live-stamina-extra { margin-left: 4px; color: #facc15; font-style: normal; font-weight: 800; }
+.live-stamina-extra { margin-left: 4px; color: #BFEC1B; font-style: normal; font-weight: 800; }
 .live-stamina-chips { display: inline-flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 .live-aff-chip {
   display: inline-flex;
@@ -916,7 +904,11 @@
 .live-aff-chip b { font-weight: 800; }
 .live-aff-chip.is-extra {
   background: transparent;
-  color: #ffd659;
+  color: #BFEC1B;
+}
+.live-aff-chip.is-dark-aff {
+  /* 诅咒 #1B0043 在暗底上叠加原版阴影色描边光晕以保证清晰可读 */
+  filter: drop-shadow(0 0 1.4px rgba(223, 218, 194, .82)) drop-shadow(0 0 3px var(--aff-sh, #635660));
 }
 .live-aff-chip.is-more {
   background: transparent;
@@ -937,40 +929,47 @@
 }
 .live-stamina-track {
   position: relative;
-  height: 14px;
+  height: 15px;
   border-radius: 7px;
-  background: var(--pbar-dim-bg);
-  border: 1px solid var(--rule);
+  background: #1A444D;
+  border: 1.5px solid #DFDAC2;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, .2745);
   overflow: hidden;
+}
+.live-stamina-track.is-depleted {
+  background: #900202;
 }
 .live-stamina-placeholder {
   display: block;
   font-size: 10px;
   line-height: 12px;
   text-align: center;
-  color: var(--text-tertiary);
+  color: rgba(223, 218, 194, .78);
 }
 .live-stamina-main {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  background: linear-gradient(90deg, #22c55e, #4ade80);
+  background: #59C800;
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .16);
   transition: width .3s ease;
 }
 .live-stamina-bonus-track {
   position: relative;
-  height: 5px;
+  height: 6px;
   border-radius: 999px;
-  background: rgba(250, 204, 21, .14);
+  background: rgba(26, 68, 77, .65);
+  border: 1px solid #DFDAC2;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .2745);
   overflow: hidden;
 }
 .live-stamina-bonus {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #eab308, #fde047);
-  box-shadow: 0 0 8px rgba(250, 204, 21, .45);
+  background: #BFEC1C;
+  box-shadow: 0 0 6px rgba(253, 255, 198, .45);
   transition: width .3s ease;
 }
 .live-stamina-affs {
@@ -990,14 +989,16 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border-left: 1px solid rgba(0, 0, 0, .28);
+  background: var(--seg-fill, #94a3b8);
+  box-shadow: inset 0 -4px 0 color-mix(in srgb, var(--seg-shadow, #000) 49%, transparent);
+  border-left: 1px solid rgba(0, 0, 0, .26);
   transition: width .3s ease;
 }
 .live-aff-bar-ico {
   width: 11px;
   height: 11px;
   display: inline-block;
-  background-color: rgba(10, 14, 24, .78);
+  background-color: color-mix(in srgb, var(--seg-shadow, #0a0e18) 88%, #000);
   -webkit-mask-position: center;
   -webkit-mask-size: contain;
   -webkit-mask-repeat: no-repeat;
@@ -1006,31 +1007,51 @@
   mask-repeat: no-repeat;
   flex-shrink: 0;
 }
+.live-aff-bar-ico.is-light {
+  background-color: #DFDAC2;
+}
 
 /* 物品栏与背包 */
+.live-inv-slot { margin-top: auto; }
 .live-inv {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 .live-inv.is-unavailable { font-size: 11px; color: var(--text-tertiary); padding-top: 2px; }
 .live-inv-muted { opacity: .8; }
-.live-hand-slots { display: inline-flex; align-items: center; gap: 6px; }
+.live-inv-main { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.live-hand-slots { display: inline-flex; align-items: center; gap: 4px; }
+.live-held {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px dashed var(--rule);
+}
+.live-held.has-item {
+  background: rgba(255, 122, 15, .08);
+  border-color: rgba(255, 154, 69, .45);
+}
 .live-bag {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 6px;
-  border-radius: 9px;
+  padding: 3px 5px;
+  border-radius: 10px;
   background: var(--paper);
   border: 1px dashed var(--rule);
+  flex-shrink: 0;
 }
 .live-bag-tag {
   font-size: 10px;
   font-weight: 800;
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 .live-bag-slots { display: inline-flex; align-items: center; gap: 4px; }
 
@@ -1039,14 +1060,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
   background: var(--paper);
   border: 1px solid var(--rule);
   color: var(--ink);
   user-select: none;
   overflow: hidden;
+  flex-shrink: 0;
 }
 .live-slot.is-mini { width: 34px; height: 28px; border-radius: 7px; }
 .live-slot.is-empty { opacity: .38; border-style: dashed; }
@@ -1074,7 +1096,7 @@
   word-break: break-all;
 }
 .live-slot.is-mini .live-slot-text { font-size: 9px; white-space: nowrap; letter-spacing: -.2px; }
-.live-slot-sprite { display: block; width: 32px; height: 32px; background-repeat: no-repeat; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); }
+.live-slot-sprite { display: block; width: 28px; height: 28px; background-repeat: no-repeat; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); }
 .live-slot.is-mini .live-slot-sprite { width: 24px; height: 24px; }
 .live-slot-uses {
   position: absolute;
@@ -1144,4 +1166,5 @@
 @media (max-width: 700px) {
   .live-fire-hero, .live-fire-toolbar, .live-fire-body { padding-inline: 16px; }
   .live-card-head, .live-card-arena, .live-card-foot, .live-splits-drawer { padding-inline: 12px; }
+  .live-inv { flex-wrap: wrap; }
 }

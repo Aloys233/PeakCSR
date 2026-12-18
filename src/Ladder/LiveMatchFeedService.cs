@@ -568,10 +568,11 @@ namespace PeakCSR
             private static Type _statusEnumType;
             private static string[] _statusEnumNames;
 
-            // Character.player -> itemSlots / backpackSlot
+            // Character.player -> itemSlots / backpackSlot / tempFullSlot (槽位外额外手持)
             private static FieldInfo _fPlayer;
             private static FieldInfo _fItemSlots;
             private static FieldInfo _fBackpackSlot;
+            private static FieldInfo _fTempFullSlot;
             private static FieldInfo _fSelectedSlot;
 
             private static void EnsureProbed(Character c)
@@ -622,6 +623,7 @@ namespace PeakCSR
                             Type pt = pl.GetType();
                             _fItemSlots = pt.GetField("itemSlots", flags);
                             _fBackpackSlot = pt.GetField("backpackSlot", flags);
+                            _fTempFullSlot = pt.GetField("tempFullSlot", flags);
                         }
                     }
                 }
@@ -708,31 +710,39 @@ namespace PeakCSR
                     string name = _statusEnumNames[index].ToLowerInvariant();
                     if (name.Contains("injur")) return "inj";
                     if (name.Contains("hung")) return "hun";
-                    if (name.Contains("pois")) return "poi";
                     if (name.Contains("cold") || name.Contains("freez")) return "cld";
-                    if (name.Contains("hot") || name.Contains("burn") || name.Contains("heat")) return "hot";
-                    if (name.Contains("drows") || name.Contains("sleep")) return "drw";
+                    if (name.Contains("pois")) return "poi";
+                    if (name.Contains("crab")) return "crab";
                     if (name.Contains("curs")) return "cur";
+                    if (name.Contains("drows") || name.Contains("sleep")) return "drw";
                     if (name.Contains("weight")) return "wt";
+                    if (name.Contains("hot") || name.Contains("burn") || name.Contains("heat")) return "hot";
                     if (name.Contains("thorn")) return "thn";
                     if (name.Contains("spore")) return "spr";
-                    if (name.Contains("web") || name.Contains("crab")) return "web";
+                    if (name.Contains("web")) return "web";
+                    if (name.Contains("arrow")) return "arr";
+                    if (name.Contains("petrif")) return "pet";
+                    if (name.Contains("flytrap")) return "fly";
                     return "";
                 }
-                // 兜底索引映射 (PEAK 常见 STATUSTYPE 顺序)
+                // 兜底索引映射 (严格对齐 CharacterAfflictions.STATUSTYPE 0..14)
                 switch (index)
                 {
                     case 0: return "inj";
                     case 1: return "hun";
                     case 2: return "cld";
                     case 3: return "poi";
-                    case 4: return "web";
+                    case 4: return "crab";
                     case 5: return "cur";
                     case 6: return "drw";
                     case 7: return "wt";
                     case 8: return "hot";
                     case 9: return "thn";
                     case 10: return "spr";
+                    case 11: return "web";
+                    case 12: return "arr";
+                    case 13: return "pet";
+                    case 14: return "fly";
                     default: return "";
                 }
             }
@@ -751,6 +761,7 @@ namespace PeakCSR
 
                     JArray slotsArr = new JArray();
                     JArray bagArr = null;
+                    JObject heldJson = null;
                     bool hasBag = false;
 
                     object playerObj = _fPlayer != null ? _fPlayer.GetValue(c) : null;
@@ -767,6 +778,16 @@ namespace PeakCSR
                             }
                         }
 
+                        if (_fTempFullSlot != null)
+                        {
+                            object tempSlot = _fTempFullSlot.GetValue(playerObj);
+                            if (tempSlot != null)
+                            {
+                                sigBuilder.Append("|H");
+                                heldJson = ReadSlotObject(tempSlot, sigBuilder);
+                            }
+                        }
+
                         if (_fBackpackSlot != null)
                         {
                             object bpSlot = _fBackpackSlot.GetValue(playerObj);
@@ -777,15 +798,22 @@ namespace PeakCSR
                         }
                     }
 
-                    // 若未能从 player.itemSlots 读出，至少兜底当前手持物品
-                    if (slotsArr.Count == 0 && c.data != null && c.data.currentItem != null)
+                    // 兜底: 若未从 tempFullSlot 读到，但当前手持的 currentItem 不在 0..2 主槽中 (如临时抱着第 4 件物品)
+                    if (heldJson == null && c.data != null && c.data.currentItem != null)
                     {
-                        JObject held = ReadItemInstance(c.data.currentItem, sigBuilder);
-                        if (held != null)
+                        bool inMainSlot = selected >= 0 && selected < slotsArr.Count
+                            && slotsArr[selected] != null && slotsArr[selected].Type == JTokenType.Object;
+                        if (!inMainSlot)
                         {
-                            slotsArr.Add(held);
-                            selected = 0;
+                            sigBuilder.Append("|HC");
+                            heldJson = ReadItemInstance(c.data.currentItem, sigBuilder);
                         }
+                    }
+
+                    // 若当前正举着槽外手持物，取消主槽高亮避免出现两个选中框
+                    if (heldJson != null && (selected < 0 || selected >= slotsArr.Count))
+                    {
+                        selected = -1;
                     }
 
                     JObject res = new JObject
@@ -793,6 +821,7 @@ namespace PeakCSR
                         ["sel"] = selected,
                         ["slots"] = slotsArr
                     };
+                    if (heldJson != null) res["held"] = heldJson;
                     if (hasBag)
                     {
                         res["hasBag"] = true;

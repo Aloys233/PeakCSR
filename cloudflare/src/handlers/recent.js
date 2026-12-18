@@ -3,7 +3,7 @@
 // 与 history.js 的区别: history 按 steamId 查个人战绩, 这里给全局视角。
 // 字段命名与 history.js 保持一致, 前端可以复用同一套渲染逻辑。
 import { jsonResp, parseMaybeInt } from "../lib/http.js";
-import { parseSegmentWeights } from "../lib/splits.js";
+import { parseSegmentWeights, deriveBiomeCodeFromSplits } from "../lib/splits.js";
 
 const MAX_LIMIT = 50;
 const DEFAULT_LIMIT = 20;
@@ -19,15 +19,23 @@ export async function handleRecentMatches(url, env) {
           s.winner_delta, s.loser_delta,
           s.win_elo_before, s.win_elo_after, s.lose_elo_before, s.lose_elo_after,
           s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type,
-          s.biome_code, s.end_reason, s.segment_weights, s.duration_ms,
+          s.biome_code, s.end_reason, s.segment_weights,
+          CASE
+            WHEN s.duration_ms > 0 THEN s.duration_ms
+            WHEN s.winner_progress >= 0.999 AND sp.winner_splits IS NOT NULL AND length(sp.winner_splits) > 2
+              THEN COALESCE(json_extract(sp.winner_splits, '$[' || (json_array_length(sp.winner_splits) - 1) || '].cumMs'), 0)
+            ELSE s.duration_ms
+          END AS duration_ms,
           s.winner_progress, s.loser_progress,
           s.winner_entered_nadir, s.loser_entered_nadir,
           s.verify_method, s.settled_at,
+          sp.winner_splits,
             wp.nickname AS winner_nickname, wp.player_name AS winner_name,
             lp.nickname AS loser_nickname, lp.player_name AS loser_name
        FROM settled_matches s
        LEFT JOIN players wp ON wp.steam_id = s.winner_steam_id
        LEFT JOIN players lp ON lp.steam_id = s.loser_steam_id
+       LEFT JOIN match_splits sp ON sp.match_key = s.match_key
       WHERE s.is_void = 0
       ORDER BY s.settled_at DESC LIMIT ?`,
   )
@@ -55,7 +63,8 @@ export async function handleRecentMatches(url, env) {
       playstyle: r.playstyle || 0,
       route: r.route || 0,
       seedType: r.seed_type === undefined || r.seed_type === null ? -1 : r.seed_type,
-      biomeCode: r.biome_code || "",
+      // 分段段名是群系真值: 优先用它纠正旧版存错的地图群系码
+      biomeCode: deriveBiomeCodeFromSplits(r.winner_splits) || r.biome_code || "",
       endReason: r.end_reason || "",
       segmentWeights: parseSegmentWeights(r.segment_weights),
       durationMs: r.duration_ms,

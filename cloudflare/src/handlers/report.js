@@ -690,6 +690,27 @@ export async function handleMatchReport(body, env) {
     );
     await mergeLateMatchMeta(env, key, existingSettled, reporterId, seedType, biomeCode, endReason, segmentWeightsJson);
 
+    // 后到上报补齐胜者用时: 先到者若是败方自报 (duration_ms=0), 胜方迟到上报时补上
+    const settledDuration = Number(existingSettled.duration_ms) || 0;
+    if (
+      !existingSettled.is_void &&
+      settledDuration <= 0 &&
+      durationMs > 0 &&
+      !!winnerId &&
+      winnerId === existingSettled.winner_steam_id &&
+      Number(existingSettled.winner_progress) >= 0.999
+    ) {
+      try {
+        await env.DB.prepare(
+          "UPDATE settled_matches SET duration_ms = ? WHERE match_key = ? AND is_void = 0 AND COALESCE(duration_ms, 0) <= 0",
+        )
+          .bind(durationMs, key)
+          .run();
+      } catch (e) {
+        console.warn(`[report] 补写后到神者胜者用时失败 key=${key}: ${e && e.message ? e.message : e}`);
+      }
+    }
+
     // 迟到的漏洞证据: 本局已按正常胜负结算, 无法再自动作废
     // 这里不静默丢弃, 记进审计表供人工复核是否回溯改判
     if (integrity.blocking && !existingSettled.is_void) {
@@ -1218,7 +1239,8 @@ export async function handleMatchReport(body, env) {
     loserProgress = reporterProgress;
     winnerEnteredNadir = opponentEnteredNadir;
     loserEnteredNadir = reporterEnteredNadir;
-    settledDurationMs = durationMs;
+    // 败方上报的 durationMs 是已知的对手完赛用时; 若对手上报行已存在则优先取它
+    settledDurationMs = Number(oppReport && oppReport.duration_ms) || durationMs;
   }
 
   // 验证通道 D: 上报方自报胜利

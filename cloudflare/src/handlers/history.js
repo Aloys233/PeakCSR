@@ -1,6 +1,6 @@
 // 历史战绩 (按 match_key 去重)
 import { jsonResp } from "../lib/http.js";
-import { parseSegmentWeights } from "../lib/splits.js";
+import { parseSegmentWeights, deriveBiomeCodeFromSplits } from "../lib/splits.js";
 import { isPlaceholderName, repairPlaceholderName } from "../db/players.js";
 
 export async function handleHistory(url, env) {
@@ -17,10 +17,17 @@ export async function handleHistory(url, env) {
             s.winner_delta, s.loser_delta, s.win_elo_before, s.win_elo_after,
             s.lose_elo_before, s.lose_elo_after,
             s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type,
-            s.biome_code, s.end_reason, s.segment_weights, s.duration_ms,
+            s.biome_code, s.end_reason, s.segment_weights,
+            CASE
+              WHEN s.duration_ms > 0 THEN s.duration_ms
+              WHEN s.winner_progress >= 0.999 AND sp.winner_splits IS NOT NULL AND length(sp.winner_splits) > 2
+                THEN COALESCE(json_extract(sp.winner_splits, '$[' || (json_array_length(sp.winner_splits) - 1) || '].cumMs'), 0)
+              ELSE s.duration_ms
+            END AS duration_ms,
             s.winner_progress, s.loser_progress,
             s.winner_entered_nadir, s.loser_entered_nadir,
             s.verify_method, s.is_void, s.settled_at,
+            sp.winner_splits, sp.loser_splits,
             wp.nickname AS winner_nickname, wp.player_name AS winner_name,
             lp.nickname AS loser_nickname, lp.player_name AS loser_name
      FROM (
@@ -34,6 +41,7 @@ export async function handleHistory(url, env) {
      ) s
      LEFT JOIN players wp ON wp.steam_id = s.winner_steam_id
      LEFT JOIN players lp ON lp.steam_id = s.loser_steam_id
+     LEFT JOIN match_splits sp ON sp.match_key = s.match_key
      ORDER BY s.settled_at DESC LIMIT ?`,
   )
     .bind(steamId, limit, steamId, limit, limit)
@@ -67,7 +75,8 @@ export async function handleHistory(url, env) {
       playstyle: r.playstyle || 0,
       route: r.route || 0,
       seedType: r.seed_type === undefined || r.seed_type === null ? -1 : r.seed_type,
-      biomeCode: r.biome_code || "",
+      // 分段段名是群系真值: 优先用它纠正旧版存错的地图群系码
+      biomeCode: deriveBiomeCodeFromSplits(r.winner_splits) || r.biome_code || "",
       endReason: r.end_reason || "",
       segmentWeights: parseSegmentWeights(r.segment_weights),
       durationMs: r.duration_ms,

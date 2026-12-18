@@ -224,8 +224,8 @@ function renderInventory(player) {
 
   return `<div class="live-inv">
     <div class="live-inv-main">
-      <div class="live-hand-slots" aria-label="${esc(player.name)} 物品栏">${handSlots.join("")}</div>
       ${heldHtml}
+      <div class="live-hand-slots" aria-label="${esc(player.name)} 物品栏">${handSlots.join("")}</div>
     </div>
     ${bagHtml}
   </div>`;
@@ -260,7 +260,7 @@ function renderPlayerPanel(match, player, sideIndex, stakeDelta, segments) {
   const statusPills = buildPlayerStatusPills(match, player, isWinner);
 
   const biomeBadge = biome
-    ? `<span class="live-biome-pill" style="--b-c:${biome.hex}" data-tip="当前已达群系 · ${esc(biome.name)}"><i aria-hidden="true"></i>${esc(biome.name)}</span>`
+    ? `<span class="live-biome-pill" style="--b-c:${biome.hex}" data-tip="当前所在群系 · ${esc(biome.name)}"><i aria-hidden="true"></i>${esc(biome.name)}</span>`
     : `<span class="live-biome-pill is-unknown">攀登中</span>`;
 
   const streakHtml = integer(player.streak) >= 3
@@ -334,10 +334,11 @@ function renderLiveSplitsDrawer(match, pA, pB) {
     const lMs = Number(row.left?.ms) || 0;
     const rMs = Number(row.right?.ms) || 0;
     const hasBoth = lMs > 0 && rMs > 0;
-    const leftLead = hasBoth && lMs < rMs - 50;
-    const rightLead = hasBoth && rMs < lMs - 50;
-    const leftLag = rightLead ? compactLag(lMs - rMs) : "";
-    const rightLag = leftLead ? compactLag(rMs - lMs) : "";
+    // 只要有一方有记录就可以高亮领先 (另一方未到达自然更慢, 保持 — 占位)
+    const leftLead = lMs > 0 && (!hasBoth || lMs < rMs - 50);
+    const rightLead = rMs > 0 && (!hasBoth || rMs < lMs - 50);
+    const leftLag = hasBoth && rightLead ? compactLag(lMs - rMs) : "";
+    const rightLag = hasBoth && leftLead ? compactLag(rMs - lMs) : "";
 
     return `<div class="svs-row">
       <span class="svs-lag is-left mono">${esc(leftLag)}</span>
@@ -586,7 +587,7 @@ function patchPlayerPanel(el, match, player, stakeDelta, segments) {
       biomeEl.classList.toggle("is-unknown", !biome);
       if (biome) {
         biomeEl.style.setProperty("--b-c", biome.hex);
-        biomeEl.setAttribute("data-tip", `当前已达群系 · ${biome.name}`);
+        biomeEl.setAttribute("data-tip", `当前所在群系 · ${biome.name}`);
         biomeEl.innerHTML = `<i aria-hidden="true"></i>${esc(nextBiomeText)}`;
       } else {
         biomeEl.removeAttribute("data-tip");

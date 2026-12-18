@@ -6,6 +6,8 @@ export function mountLineChart(canvas, options) {
     computeDomain,
     computeX,
     getValue,
+    getYTicks,
+    getXTicks,
     strokeVar = "--accent-hi",
     fillTopVar = "--chart-elo-fill-top",
     fillBottomVar = "--chart-elo-fill-bottom",
@@ -71,17 +73,24 @@ export function mountLineChart(canvas, options) {
     ctx.font = '10px "Cascadia Mono", Consolas, monospace';
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (let i = 0; i <= ticks; i += 1) {
-      const y = pad.top + (plotH * i) / ticks;
-      const value = Math.round(max - (range * i) / ticks);
+    const customYTicks = typeof getYTicks === "function" ? getYTicks(min, max, ticks) : null;
+    const yTickList = Array.isArray(customYTicks) && customYTicks.length
+      ? customYTicks
+      : Array.from({ length: ticks + 1 }, (_, i) => {
+        const value = max - (range * i) / ticks;
+        return { value, label: String(Math.round(value)) };
+      });
+    for (const tick of yTickList) {
+      const y = pad.top + (1 - (tick.value - min) / range) * plotH;
+      if (y < pad.top - 1 || y > pad.top + plotH + 1) continue;
       ctx.beginPath();
       ctx.strokeStyle = gridColor;
       ctx.lineWidth = 1;
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(width - pad.right, y);
+      ctx.moveTo(pad.left, Math.round(y) + 0.5);
+      ctx.lineTo(width - pad.right, Math.round(y) + 0.5);
       ctx.stroke();
       ctx.fillStyle = labelColor;
-      ctx.fillText(String(value), pad.left - 9, y);
+      ctx.fillText(String(tick.label), pad.left - 9, y);
     }
 
     if (coords.length > 1) {
@@ -119,6 +128,26 @@ export function mountLineChart(canvas, options) {
       ctx.lineWidth = 2;
       ctx.stroke();
     });
+
+    if (typeof getXTicks === "function") {
+      const xTickList = getXTicks(series, plotW, min, max) || [];
+      ctx.save();
+      ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+      ctx.fillStyle = labelColor;
+      ctx.strokeStyle = gridColor;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (const tick of xTickList) {
+        const x = pad.left + tick.x;
+        if (x < pad.left + 12 || x > pad.left + plotW - 12) continue;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(x) + 0.5, pad.top + plotH);
+        ctx.lineTo(Math.round(x) + 0.5, pad.top + plotH + 4);
+        ctx.stroke();
+        ctx.fillText(String(tick.label), x, pad.top + plotH + 6);
+      }
+      ctx.restore();
+    }
 
     if (activeIndex >= 0 && coords[activeIndex]) {
       const active = coords[activeIndex];

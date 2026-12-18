@@ -104,7 +104,8 @@ function withAlpha(color, alpha) {
 }
 
 // 清洗原始 [[t, p], ...] 点列, 确保 t 递增、p 在 0..1000 且以原点起步
-function normalizePoints(raw) {
+// monotonic=true 时强制进度不回退 (实时曲线混入旧观测值时避免折线向下跳变)
+function normalizePoints(raw, { monotonic = false } = {}) {
   if (!Array.isArray(raw) || !raw.length) return [];
   const out = [];
   for (const item of raw) {
@@ -112,7 +113,8 @@ function normalizePoints(raw) {
     const t = Math.round(Number(item[0]));
     const p = Math.round(Number(item[1]));
     if (!Number.isFinite(t) || !Number.isFinite(p) || t < 0) continue;
-    const clampedP = Math.max(0, Math.min(1000, p));
+    let clampedP = Math.max(0, Math.min(1000, p));
+    if (monotonic && out.length) clampedP = Math.max(out[out.length - 1][1], clampedP);
     if (out.length && t <= out[out.length - 1][0]) {
       if (t === out[out.length - 1][0]) out[out.length - 1][1] = clampedP;
       continue;
@@ -377,11 +379,12 @@ export function buildLiveClimbModel(match, segments, curveBySteamId, serverNow =
     const summited = peakMs > 0 || (match?.state === "finished" && progress >= 0.999);
     const sid = String(player?.steamId || "");
     const rawPts = sid && curveBySteamId instanceof Map ? curveBySteamId.get(sid) : null;
-    let pts = normalizePoints(rawPts);
+    let pts = normalizePoints(rawPts, { monotonic: true });
 
     // 若服务端历史尚未返回或刚开始, 用已知 splits + 当前瞬时进度补全, 保证随时有线可看
     const tailT = peakMs > 0 ? peakMs : elapsedMs;
-    const tailP = summited ? 1000 : Math.round(progress * 1000);
+    const prevP = pts.length ? pts[pts.length - 1][1] : 0;
+    const tailP = summited ? 1000 : Math.max(prevP, Math.round(progress * 1000));
     if (pts.length < 2) {
       pts = reconstructPointsFromSplits(splits, segments, progress, tailT);
     }

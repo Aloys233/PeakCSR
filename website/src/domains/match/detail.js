@@ -123,12 +123,13 @@ function renderSplitRowsHtml(meta, rows, showSeg) {
     const lAlt = showSeg ? Number(row.left?.cumMs) || 0 : Number(row.left?.segMs) || 0;
     const rAlt = showSeg ? Number(row.right?.cumMs) || 0 : Number(row.right?.segMs) || 0;
     const hasBoth = lMs > 0 && rMs > 0;
-    const leftFaster = hasBoth && lMs < rMs - 50;
-    const rightFaster = hasBoth && rMs < lMs - 50;
+    // 只要有一方有记录即判定领先 (另一方未到达自然更慢, 只保持未记录占位)
+    const leftFaster = lMs > 0 && (!hasBoth || lMs < rMs - 50);
+    const rightFaster = rMs > 0 && (!hasBoth || rMs < lMs - 50);
 
-    // 落后那一方在自己外侧显示红色 +XX.X
-    const leftLagText = rightFaster ? compactLag(lMs - rMs) : "";
-    const rightLagText = leftFaster ? compactLag(rMs - lMs) : "";
+    // 只有双方都有有效用时才显示落后差值
+    const leftLagText = hasBoth && rightFaster ? compactLag(lMs - rMs) : "";
+    const rightLagText = hasBoth && leftFaster ? compactLag(rMs - lMs) : "";
 
     const lTip = lMs > 0
       ? `${meta.leftName} · ${name} ${showSeg ? "单段" : "累计"} ${clockMs(lMs)}`

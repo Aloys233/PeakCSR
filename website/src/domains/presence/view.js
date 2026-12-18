@@ -120,10 +120,47 @@ export function presenceTrend(trend) {
   </section>`;
 }
 
-function niceMax(raw) {
-  const v = Math.max(1, raw);
-  const step = v <= 5 ? 1 : v <= 20 ? 5 : v <= 100 ? 10 : v <= 500 ? 50 : 100;
-  return Math.ceil(v / step) * step;
+// 通用规整步长 (1/2/5 × 10^n): 让刻度既不重复也不出现跳号
+function niceStep(rawStep) {
+  const v = Number(rawStep);
+  if (!Number.isFinite(v) || v <= 0) return 1;
+  const base = Math.pow(10, Math.floor(Math.log10(v)));
+  const frac = v / base;
+  const mult = frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 5 ? 5 : 10;
+  return mult * base;
+}
+
+// 在线人数轴: 整数步长, 网格线控制在 3~5 条之间
+function buildCountAxis(rawMax) {
+  const ceilMax = Math.max(1, Math.ceil(Number(rawMax) || 1));
+  let step = Math.max(1, Math.ceil(niceStep(ceilMax / 4)));
+  let max = Math.ceil(ceilMax / step) * step;
+  // 格子太少时细化一档, 避免只剩 0/2 两端
+  while (max / step < 3 && step > 1) {
+    step = Math.max(1, Math.ceil(step / 2));
+    max = Math.ceil(ceilMax / step) * step;
+  }
+  const ticks = [];
+  for (let value = 0; value <= max; value += step) ticks.push(value);
+  return { max, ticks };
+}
+
+// 时间轴步长: 按分钟/小时/天三个量级找规整步长, 保证本地整点对齐
+function niceTimeStep(spanMs) {
+  const raw = spanMs / 4;
+  const units = [60_000, 3_600_000, 86_400_000];
+  const mults = [1, 2, 3, 6, 12];
+  for (const unit of units) {
+    for (const mult of mults) {
+      const candidate = unit * mult;
+      if (candidate >= raw) return candidate;
+    }
+  }
+  return units[units.length - 1] * mults[mults.length - 1];
+}
+
+function pad2(value) {
+  return String(value).padStart(2, "0");
 }
 
 export function mountPresenceChart(canvas, points) {
@@ -139,6 +176,7 @@ export function mountPresenceChart(canvas, points) {
     .sort((a, b) => a.at - b.at);
   if (!canvas || !rawData.length) return () => {};
 
+  let axis = buildCountAxis(1);
   return mountLineChart(canvas, {
     rawPoints: rawData,
     strokeVar: "--live",
@@ -158,22 +196,16 @@ export function mountPresenceChart(canvas, points) {
       const out = [];
       for (let i = 0; i < list.length; i += bucket) {
         const slice = list.slice(i, i + bucket);
-        let value = 0, waiting = 0, active = 0, spectating = 0, at = 0;
+        let peak = slice[0];
+        let atSum = 0;
         for (const p of slice) {
-          value += p.value;
-          waiting += p.waiting;
-          active += p.active;
-          spectating += p.spectating;
-          at += p.at;
+          if (p.value > peak.value) peak = p;
+          atSum += p.at;
         }
-        const n = slice.length;
         out.push({
-          value: Math.round(value / n),
-          waiting: Math.round(waiting / n),
-          active: Math.round(active / n),
-          spectating: Math.round(spectating / n),
-          at: Math.round(at / n),
-          merged: n,
+          ...peak,
+          at: Math.round(atSum / slice.length),
+          merged: slice.length,
           endAt: slice[slice.length - 1].at
         });
       }
@@ -181,7 +213,31 @@ export function mountPresenceChart(canvas, points) {
     },
     computeDomain(series) {
       const rawMax = Math.max(...series.map((p) => p.value), 1);
-      return { min: 0, max: niceMax(Math.ceil(rawMax * 1.15)) };
+      axis = buildCountAxis(rawMax);
+      return { min: 0, max: axis.max };
+    },
+    getYTicks() {
+      return axis.ticks.map((value) => ({ value, label: String(value) }));
+    },
+    getXTicks(list, plotW) {
+      if (list.length < 2) return [];
+      const t0 = list[0].at;
+      const last = list[list.length - 1];
+      const t1 = last.endAt || last.at;
+      const span = t1 - t0;
+      if (span <= 0) return [];
+      const step = niceTimeStep(span);
+      const out = [];
+      for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+        const x = ((t - t0) / span) * plotW;
+        if (x < 14 || x > plotW - 14) continue;
+        const d = new Date(t);
+        const label = step >= 86_400_000
+          ? `${d.getMonth() + 1}/${d.getDate()}`
+          : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+        out.push({ x, label });
+      }
+      return out;
     },
     computeX(point, index, series, plotW) {
       if (series.length === 1) return plotW / 2;

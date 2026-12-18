@@ -1,0 +1,1013 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+using Newtonsoft.Json.Linq;
+using RankedPeak.Services;
+using UnityEngine;
+using UnityEngine.Networking;
+
+namespace PeakCSR
+{
+    // 赛中实时赛况旁路推送服务 (直连 VPS 本机 Go SSE 服务, 0 Cloudflare Worker / D1 消耗)
+    //
+    // 设计约束:
+    //   1) 独立传输: 不共用 CloudHttpTransport 串行队列, 失败静默退避, 绝不影响排位与结算
+    //   2) 严守盲打红线 (MapRevealGate): 绝不上报 seed / levelIndex / 未到达的后续群系
+    //   3) 反射兜底读取原版体力/异常/手槽/背包: 兼容游戏版本更新, 缺失字段安全降级
+    //   4) 附带 oppHint: 即使对手未更新客户端, 网页仍能完整展示 1v1 双人卡片
+    public sealed class LiveMatchFeedService : MonoBehaviour
+    {
+        public static LiveMatchFeedService Instance { get; private set; }
+
+        private const string SharedCloudSalt = "PEAKCSR_CLOUD_V1_2026";
+        private const float ActivePushIntervalSeconds = 2.5f;
+        private const float MinEventPushIntervalSeconds = 0.6f;
+        private const float SpectatorPushIntervalSeconds = 15f;
+        private const int RequestTimeoutSeconds = 5;
+        private static readonly float[] RetryBackoffSeconds = { 5f, 15f, 30f, 60f };
+
+        private PlayerProfileBridge _profile;
+        private bool _inFlight;
+        private float _inFlightStartedAt = -1f;
+        private float _nextPushAt;
+        private float _lastSentAt = -999f;
+        private int _consecutiveFailures;
+
+        // 上次上报的状态指纹: 变化时立刻触发 0 延迟补推 (受 MinEventPushIntervalSeconds 防抖)
+        private string _lastRoomCode = "";
+        private string _lastPhase = "";
+        private string _lastEventSig = "";
+        private bool _sentFinishedForRoom;
+        private int _lastReportedProgressBucket = -1;
+
+        public void Initialize(PlayerProfileBridge profile)
+        {
+            Instance = this;
+            _profile = profile;
+            _nextPushAt = 0f;
+        }
+
+        private void Awake()
+        {
+            if (Instance == null) Instance = this;
+        }
+
+        private void OnApplicationQuit()
+        {
+            // 退出前尽量标记离开，不阻塞退出流程
+            if (!string.IsNullOrEmpty(_lastRoomCode) && _lastPhase != "finished" && _lastPhase != "leave")
+            {
+                _lastPhase = "leave";
+            }
+        }
+
+        private void Update()
+        {
+            float now = Time.realtimeSinceStartup;
+
+            // 在途看门狗: 协程异常退出时强制解锁
+            if (_inFlight && _inFlightStartedAt > 0f && now - _inFlightStartedAt > RequestTimeoutSeconds + 3f)
+            {
+                _inFlight = false;
+                _inFlightStartedAt = -1f;
+                _consecutiveFailures++;
+                ScheduleNext(now, ActivePushIntervalSeconds);
+            }
+
+            if (_inFlight) return;
+
+            string liveBaseUrl = ResolveLiveBaseUrl();
+            if (string.IsNullOrEmpty(liveBaseUrl)) return;
+
+            string mySteamId = SafeSteamId();
+            if (string.IsNullOrEmpty(mySteamId)) return;
+
+            // 1) 观战者轻量心跳 (统计房内观战人数)
+            if (TryBuildSpectatorPush(mySteamId, out string specRoom, out JObject specPayload))
+            {
+                bool roomChanged = !string.Equals(specRoom, _lastRoomCode, StringComparison.OrdinalIgnoreCase)
+                    || _lastPhase != "spectating";
+                if (!roomChanged && now < _nextPushAt) return;
+                Dispatch(liveBaseUrl, specRoom, "spectating", specPayload, SpectatorPushIntervalSeconds, now);
+                return;
+            }
+
+            // 2) 参赛对局状态采集
+            MatchCoordinator mc = MatchCoordinator.Instance;
+            MatchSession s = mc != null ? mc.CurrentSession : null;
+
+            string phase = ResolveMatchPhase(s);
+            string roomCode = s != null ? NormalizeRoomCode(s.InviteCode) : "";
+
+            // 刚离开之前的活跃房间 -> 补发一次 leave 通知服务端清理/标离线
+            if ((string.IsNullOrEmpty(phase) || string.IsNullOrEmpty(roomCode))
+                && !string.IsNullOrEmpty(_lastRoomCode)
+                && _lastPhase != "leave"
+                && _lastPhase != "finished")
+            {
+                JObject leavePayload = BuildLeavePayload(mySteamId, _lastRoomCode);
+                string leavingRoom = _lastRoomCode;
+                _lastRoomCode = "";
+                _lastPhase = "leave";
+                _lastEventSig = "";
+                _sentFinishedForRoom = false;
+                Dispatch(liveBaseUrl, leavingRoom, "leave", leavePayload, ActivePushIntervalSeconds, now);
+                return;
+            }
+
+            if (string.IsNullOrEmpty(phase) || string.IsNullOrEmpty(roomCode)) return;
+
+            // 换房重置终局标记
+            if (!string.Equals(roomCode, _lastRoomCode, StringComparison.OrdinalIgnoreCase))
+            {
+                _sentFinishedForRoom = false;
+                _lastEventSig = "";
+                _lastReportedProgressBucket = -1;
+            }
+
+            // 终局只补推一次最终结果，随后交由服务端滞留 2 分钟自动收尾
+            if (phase == "finished" && _sentFinishedForRoom)
+            {
+                return;
+            }
+
+            // 还没配到对手前不公开空房
+            if (string.IsNullOrEmpty(s.OpponentSteamId))
+            {
+                return;
+            }
+
+            LiveTelemetrySnapshot snap = CaptureTelemetry(s, mySteamId, phase);
+            int progBucket = Mathf.RoundToInt(snap.Progress * 200f); // 每 0.5% 进度变动感知一次
+
+            bool importantChanged =
+                !string.Equals(roomCode, _lastRoomCode, StringComparison.OrdinalIgnoreCase)
+                || phase != _lastPhase
+                || !string.Equals(snap.EventSignature, _lastEventSig, StringComparison.Ordinal)
+                || (phase == "running" && Math.Abs(progBucket - _lastReportedProgressBucket) >= 2);
+
+            if (importantChanged)
+            {
+                if (now - _lastSentAt < MinEventPushIntervalSeconds && phase != "finished") return;
+            }
+            else if (now < _nextPushAt)
+            {
+                return;
+            }
+
+            JObject payload = BuildMatchPayload(s, mySteamId, roomCode, phase, snap);
+            _lastEventSig = snap.EventSignature;
+            _lastReportedProgressBucket = progBucket;
+            if (phase == "finished") _sentFinishedForRoom = true;
+
+            Dispatch(liveBaseUrl, roomCode, phase, payload, ActivePushIntervalSeconds, now);
+        }
+
+        private void Dispatch(string baseUrl, string roomCode, string phase, JObject payload, float baseInterval, float now)
+        {
+            _inFlight = true;
+            _inFlightStartedAt = now;
+            _lastSentAt = now;
+            if (phase != "leave")
+            {
+                _lastRoomCode = roomCode;
+                _lastPhase = phase;
+            }
+            StartCoroutine(SendPushRoutine(baseUrl + "/api/live/push", payload, baseInterval));
+        }
+
+        private IEnumerator SendPushRoutine(string url, JObject payload, float baseInterval)
+        {
+            string json = payload.ToString(Newtonsoft.Json.Formatting.None);
+            byte[] bodyRaw = Encoding.UTF8.GetBytes(json);
+
+            bool ok = false;
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
+            {
+                req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.SetRequestHeader("Accept", "application/json");
+                req.timeout = RequestTimeoutSeconds;
+
+                yield return req.SendWebRequest();
+                ok = req.result == UnityWebRequest.Result.Success && req.responseCode >= 200 && req.responseCode < 300;
+            }
+
+            _inFlight = false;
+            _inFlightStartedAt = -1f;
+            if (ok)
+            {
+                _consecutiveFailures = 0;
+            }
+            else
+            {
+                _consecutiveFailures++;
+                if (DiagOnce.First("live.push.fail"))
+                {
+                    PcsrLog.LogInfo("[PeakCSR] 实时赛况旁路推送暂不可达 (不影响排位与结算), 将自动退避重试。");
+                }
+            }
+            ScheduleNext(Time.realtimeSinceStartup, baseInterval);
+        }
+
+        private void ScheduleNext(float now, float normalInterval)
+        {
+            if (_consecutiveFailures > 0)
+            {
+                int idx = Mathf.Min(_consecutiveFailures - 1, RetryBackoffSeconds.Length - 1);
+                _nextPushAt = now + RetryBackoffSeconds[idx];
+                return;
+            }
+            _nextPushAt = now + normalInterval;
+        }
+
+        // 只往支持 Go 实时服务的节点发，绝不把高频实时包打到 Cloudflare Workers 消耗免费额度
+        private static string ResolveLiveBaseUrl()
+        {
+            try
+            {
+                string primary = CloudEndpointResolver.Primary;
+                if (!string.IsNullOrEmpty(primary) && !IsWorkersDev(primary))
+                {
+                    return primary.TrimEnd('/');
+                }
+            }
+            catch
+            {
+            }
+            string def = ModConfig.DefaultRelayUrl;
+            if (!string.IsNullOrEmpty(def) && !IsWorkersDev(def))
+            {
+                return def.TrimEnd('/');
+            }
+            return "";
+        }
+
+        private static bool IsWorkersDev(string url)
+        {
+            return !string.IsNullOrEmpty(url)
+                && url.IndexOf(".workers.dev", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static string ResolveMatchPhase(MatchSession s)
+        {
+            if (s == null) return "";
+            switch (s.State)
+            {
+                case CsMatchState.LoadingLevel: return "loading";
+                case CsMatchState.Countdown: return "countdown";
+                case CsMatchState.Running: return s.SelfPeakMs > 0 || s.OppPeakMs > 0 ? "finishing" : "running";
+                case CsMatchState.Finished: return "finished";
+                default: return "";
+            }
+        }
+
+        private static bool TryBuildSpectatorPush(string steamId, out string roomCode, out JObject payload)
+        {
+            roomCode = "";
+            payload = null;
+            try
+            {
+                if (!PcsrLiveRaceGate.IsWatchingOthers() || !PcsrLiveRaceGate.IsPcsrRoom()) return false;
+                RaceInfo race = PcsrLiveRaceGate.CurrentRace;
+                if (race == null) return false;
+                roomCode = NormalizeRoomCode(race.InviteCode);
+                if (string.IsNullOrEmpty(roomCode)) return false;
+
+                long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                payload = new JObject
+                {
+                    ["steamId"] = steamId,
+                    ["roomCode"] = roomCode,
+                    ["phase"] = "spectating",
+                    ["ts"] = ts,
+                    ["sig"] = SignPush(roomCode, steamId, "spectating", ts)
+                };
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static JObject BuildLeavePayload(string steamId, string roomCode)
+        {
+            long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            return new JObject
+            {
+                ["steamId"] = steamId,
+                ["roomCode"] = roomCode,
+                ["phase"] = "leave",
+                ["ts"] = ts,
+                ["sig"] = SignPush(roomCode, steamId, "leave", ts)
+            };
+        }
+
+        private JObject BuildMatchPayload(MatchSession s, string steamId, string roomCode, string phase, LiveTelemetrySnapshot snap)
+        {
+            long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long startedAtMs = 0L;
+            if (s.MatchStartTime > 0f)
+            {
+                long elapsedMs = (long)((Time.realtimeSinceStartup - s.MatchStartTime) * 1000f);
+                if (elapsedMs >= 0L && elapsedMs < 12L * 60L * 60L * 1000L)
+                {
+                    startedAtMs = ts - elapsedMs;
+                }
+            }
+
+            string myName = "";
+            try
+            {
+                string vanillaName = MatchCoordinator.Instance != null && MatchCoordinator.Instance.Gateway != null
+                    ? MatchCoordinator.Instance.Gateway.VanillaPlayerName
+                    : "";
+                myName = PcsrDisplayName.Resolve(steamId, vanillaName);
+            }
+            catch
+            {
+            }
+
+            int myElo = _profile != null ? _profile.CurrentElo : 1000;
+
+            JObject root = new JObject
+            {
+                ["steamId"] = steamId,
+                ["roomCode"] = roomCode,
+                ["opponentSteamId"] = s.OpponentSteamId ?? "",
+                ["phase"] = phase,
+                ["format"] = (int)s.Format,
+                ["ascent"] = s.Ascent,
+                ["playstyle"] = (int)s.Playstyle,
+                ["rated"] = s.IsRatedMatch,
+                ["progress"] = Math.Round(Mathf.Clamp01(snap.Progress), 3),
+                ["nadir"] = s.SelfEnteredNadir,
+                ["down"] = snap.Down,
+                ["deaths"] = s.SelfDeaths,
+                ["name"] = myName ?? "",
+                ["elo"] = myElo,
+                ["ts"] = ts,
+                ["sig"] = SignPush(roomCode, steamId, phase, ts)
+            };
+
+            if (startedAtMs > 0) root["startedAtMs"] = startedAtMs;
+            if (!string.IsNullOrEmpty(snap.CurrentBiome)) root["biome"] = snap.CurrentBiome;
+            if (s.SelfPeakMs > 0) root["peakMs"] = s.SelfPeakMs;
+            if (snap.StaminaJson != null) root["stamina"] = snap.StaminaJson;
+            if (snap.InvJson != null) root["inv"] = snap.InvJson;
+            if (snap.SplitsJson != null && snap.SplitsJson.Count > 0) root["splits"] = snap.SplitsJson;
+
+            if (phase == "finished")
+            {
+                string winner = ResolveFinishedWinner(s, steamId);
+                if (!string.IsNullOrEmpty(winner)) root["winner"] = winner;
+                if (s.MatchVoided)
+                {
+                    root["endReason"] = "void";
+                }
+                else if (s.SelfPeakMs > 0 || s.OppPeakMs > 0)
+                {
+                    root["endReason"] = "peak";
+                }
+                else if (s.SelfDeaths > 0 || s.OppDeaths > 0 || s.OppDiedReceived)
+                {
+                    root["endReason"] = "died";
+                }
+            }
+
+            // 对手兜底快照: 让单方更新新客户端时网页依然完整显示 1v1 双方进度
+            if (!string.IsNullOrEmpty(s.OpponentSteamId))
+            {
+                JObject hint = new JObject
+                {
+                    ["steamId"] = s.OpponentSteamId,
+                    ["name"] = s.OpponentName ?? "",
+                    ["elo"] = s.OpponentElo,
+                    ["progress"] = Math.Round(Mathf.Clamp01(s.OpponentProgress), 3),
+                    ["stamina"] = Mathf.RoundToInt(Mathf.Clamp01(s.OpponentStamina) * 100f),
+                    ["health"] = Mathf.RoundToInt(Mathf.Clamp01(s.OpponentHealth) * 100f),
+                    ["nadir"] = s.OppEnteredNadir,
+                    ["down"] = s.OpponentDown,
+                    ["deaths"] = s.OppDeaths
+                };
+                if (s.OppPeakMs > 0) hint["peakMs"] = s.OppPeakMs;
+                JArray oppSplits = ExportSplitsArray(s, s.OpponentSteamId);
+                if (oppSplits != null && oppSplits.Count > 0) hint["splits"] = oppSplits;
+                root["oppHint"] = hint;
+            }
+
+            return root;
+        }
+
+        private static string ResolveFinishedWinner(MatchSession s, string mySteamId)
+        {
+            if (s.MatchVoided) return "";
+            if (s.SelfPeakMs > 0 && (s.OppPeakMs <= 0 || s.SelfPeakMs < s.OppPeakMs)) return mySteamId;
+            if (s.OppPeakMs > 0 && (s.SelfPeakMs <= 0 || s.OppPeakMs < s.SelfPeakMs)) return s.OpponentSteamId ?? "";
+            if (s.OppDiedReceived && s.SelfDeaths == 0) return mySteamId;
+            if (s.SelfDeaths > 0 && !s.OppDiedReceived) return s.OpponentSteamId ?? "";
+            return "";
+        }
+
+        private static string SignPush(string roomCode, string steamId, string phase, long ts)
+        {
+            return CloudLadderClient.ComputeSha256Hex16(roomCode + "|" + steamId + "|" + phase + "|" + ts + "|" + SharedCloudSalt);
+        }
+
+        private static string NormalizeRoomCode(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            StringBuilder sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length && sb.Length < 16; i++)
+            {
+                char ch = raw[i];
+                if (char.IsLetterOrDigit(ch)) sb.Append(char.ToUpperInvariant(ch));
+            }
+            return sb.ToString();
+        }
+
+        private static string SafeSteamId()
+        {
+            try { return SteamIdentity.GetSteamId64() ?? ""; }
+            catch { return ""; }
+        }
+
+        // ===== 本机实时体征 / 异常状态 / 物品栏 / 分段采集 =====
+
+        private struct LiveTelemetrySnapshot
+        {
+            public float Progress;
+            public string CurrentBiome;
+            public bool Down;
+            public JObject StaminaJson;
+            public JObject InvJson;
+            public JArray SplitsJson;
+            public string EventSignature;
+        }
+
+        private static LiveTelemetrySnapshot CaptureTelemetry(MatchSession s, string mySteamId, string phase)
+        {
+            LiveTelemetrySnapshot snap = new LiveTelemetrySnapshot
+            {
+                Progress = Mathf.Clamp01(s.SelfProgress),
+                CurrentBiome = "",
+                Down = false
+            };
+
+            // 分段打卡 (仅包含已通过的赛段, 绝不泄露未到达路线)
+            snap.SplitsJson = ExportSplitsArray(s, mySteamId);
+            if (s.SelfEnteredNadir)
+            {
+                snap.CurrentBiome = "NADIR";
+            }
+            else if (snap.SplitsJson != null && snap.SplitsJson.Count > 0)
+            {
+                // 只报最近一个已通过的群系或当前场景已知群系, 严守盲打不剧透后续原则
+                snap.CurrentBiome = ResolveCurrentReachedBiome(s, snap.SplitsJson);
+            }
+            else if (s.Format != PcsrRuleFormat.BiomeSprint)
+            {
+                // 全山局开局起跑必然在海岸 SHORE (无剧透风险)
+                snap.CurrentBiome = "SHORE";
+            }
+
+            Character local = null;
+            try { local = Character.localCharacter; } catch { }
+
+            string staminaSig = "";
+            string invSig = "";
+
+            if (local != null)
+            {
+                snap.Down = LocalCharacterReader.IsDownOrDead(local);
+                snap.StaminaJson = LocalCharacterReader.ReadStamina(local, out staminaSig);
+                snap.InvJson = LocalCharacterReader.ReadInventory(local, out invSig);
+            }
+            else if (s.Gateway != null && s.Gateway.Self != null)
+            {
+                RaceParticipant selfP = s.Gateway.Self;
+                snap.Down = selfP.Down;
+                int mainPct = Mathf.RoundToInt(Mathf.Clamp01(selfP.Stamina ?? 1f) * 100f);
+                int healthPct = Mathf.RoundToInt(Mathf.Clamp01(selfP.Health ?? 1f) * 100f);
+                JObject st = new JObject { ["s"] = mainPct };
+                if (healthPct < 100)
+                {
+                    st["st"] = new JObject { ["inj"] = Mathf.Clamp(100 - healthPct, 0, 100) };
+                }
+                snap.StaminaJson = st;
+                staminaSig = mainPct + ":" + healthPct;
+            }
+
+            int splitCount = snap.SplitsJson != null ? snap.SplitsJson.Count : 0;
+            snap.EventSignature = phase + "|" + snap.Down + "|" + s.SelfDeaths + "|" + s.SelfPeakMs + "|" + s.OppPeakMs
+                + "|" + splitCount + "|" + snap.CurrentBiome + "|" + invSig + "|" + staminaSig;
+            return snap;
+        }
+
+        private static string ResolveCurrentReachedBiome(MatchSession s, JArray splits)
+        {
+            try
+            {
+                // 从最后一条已打卡分段取群系作为已到达标识，避免暴露尚未到达的下一段群系
+                JObject last = splits[splits.Count - 1] as JObject;
+                string lastKey = last != null && last["k"] != null ? last["k"].ToString() : "";
+                return lastKey ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static JArray ExportSplitsArray(MatchSession s, string steamId)
+        {
+            try
+            {
+                if (s == null || s.Splits == null || string.IsNullOrEmpty(steamId)) return null;
+                List<SplitEntry> entries = s.Splits.Export(steamId);
+                if (entries == null || entries.Count == 0) return null;
+                JArray arr = new JArray();
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    SplitEntry e = entries[i];
+                    if (string.IsNullOrEmpty(e.Key) || e.ElapsedMs <= 0) continue;
+                    JObject row = new JObject
+                    {
+                        ["k"] = e.Key,
+                        ["ms"] = e.ElapsedMs
+                    };
+                    if (e.Estimated) row["est"] = true;
+                    arr.Add(row);
+                }
+                return arr;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // ===== 缓存反射读取 PEAK 原版角色体征与背包 (版本变更安全降级) =====
+        private static class LocalCharacterReader
+        {
+            private static bool _probed;
+
+            // CharacterData 字段
+            private static FieldInfo _fCurrentStamina;
+            private static FieldInfo _fExtraStamina;
+            private static FieldInfo _fPassedOut;
+            private static FieldInfo _fDead;
+
+            // Character.refs -> afflictions / items
+            private static FieldInfo _fAfflictions;
+            private static FieldInfo _fCurrentStatuses;
+            private static Type _statusEnumType;
+            private static string[] _statusEnumNames;
+
+            // Character.player -> itemSlots / backpackSlot
+            private static FieldInfo _fPlayer;
+            private static FieldInfo _fItemSlots;
+            private static FieldInfo _fBackpackSlot;
+            private static FieldInfo _fSelectedSlot;
+
+            private static void EnsureProbed(Character c)
+            {
+                if (_probed || c == null) return;
+                _probed = true;
+                try
+                {
+                    BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                    if (c.data != null)
+                    {
+                        Type dt = c.data.GetType();
+                        _fCurrentStamina = dt.GetField("currentStamina", flags);
+                        _fExtraStamina = dt.GetField("extraStamina", flags);
+                        _fPassedOut = dt.GetField("passedOut", flags);
+                        _fDead = dt.GetField("dead", flags);
+                    }
+                    if (c.refs != null)
+                    {
+                        Type rt = c.refs.GetType();
+                        _fAfflictions = rt.GetField("afflictions", flags);
+                        if (_fAfflictions != null)
+                        {
+                            object aff = _fAfflictions.GetValue(c.refs);
+                            if (aff != null)
+                            {
+                                Type at = aff.GetType();
+                                _fCurrentStatuses = at.GetField("currentStatuses", flags);
+                                _statusEnumType = at.GetNestedType("STATUSTYPE", BindingFlags.Public | BindingFlags.NonPublic);
+                                if (_statusEnumType != null && _statusEnumType.IsEnum)
+                                {
+                                    _statusEnumNames = Enum.GetNames(_statusEnumType);
+                                }
+                            }
+                        }
+                        if (c.refs.items != null)
+                        {
+                            _fSelectedSlot = c.refs.items.GetType().GetField("currentSelectedSlot", flags);
+                        }
+                    }
+
+                    _fPlayer = c.GetType().GetField("player", flags);
+                    if (_fPlayer != null)
+                    {
+                        object pl = _fPlayer.GetValue(c);
+                        if (pl != null)
+                        {
+                            Type pt = pl.GetType();
+                            _fItemSlots = pt.GetField("itemSlots", flags);
+                            _fBackpackSlot = pt.GetField("backpackSlot", flags);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            public static bool IsDownOrDead(Character c)
+            {
+                try
+                {
+                    EnsureProbed(c);
+                    if (c == null || c.data == null) return false;
+                    if (_fDead != null && Convert.ToBoolean(_fDead.GetValue(c.data))) return true;
+                    if (_fPassedOut != null && Convert.ToBoolean(_fPassedOut.GetValue(c.data))) return true;
+                }
+                catch
+                {
+                }
+                return false;
+            }
+
+            public static JObject ReadStamina(Character c, out string sig)
+            {
+                sig = "";
+                try
+                {
+                    EnsureProbed(c);
+                    if (c == null || c.data == null) return null;
+
+                    int mainPct = 100;
+                    int extraPct = 0;
+                    if (_fCurrentStamina != null)
+                    {
+                        mainPct = Mathf.RoundToInt(Mathf.Clamp01(Convert.ToSingle(_fCurrentStamina.GetValue(c.data))) * 100f);
+                    }
+                    if (_fExtraStamina != null)
+                    {
+                        extraPct = Mathf.RoundToInt(Mathf.Clamp(Convert.ToSingle(_fExtraStamina.GetValue(c.data)), 0f, 1f) * 100f);
+                    }
+
+                    JObject affObj = null;
+                    StringBuilder sigBuilder = new StringBuilder(32);
+                    // 体力每 5% 量化进事件指纹，避免微小抖动导致高频重推
+                    sigBuilder.Append(mainPct / 5).Append(':').Append(extraPct / 5);
+
+                    if (c.refs != null && _fAfflictions != null && _fCurrentStatuses != null)
+                    {
+                        object aff = _fAfflictions.GetValue(c.refs);
+                        float[] statuses = aff != null ? _fCurrentStatuses.GetValue(aff) as float[] : null;
+                        if (statuses != null && statuses.Length > 0)
+                        {
+                            for (int i = 0; i < statuses.Length; i++)
+                            {
+                                int pct = Mathf.RoundToInt(Mathf.Clamp01(statuses[i]) * 100f);
+                                if (pct <= 0) continue;
+                                string shortKey = MapStatusKey(i);
+                                if (string.IsNullOrEmpty(shortKey)) continue;
+                                if (affObj == null) affObj = new JObject();
+                                int prev = affObj[shortKey] != null ? affObj[shortKey].Value<int>() : 0;
+                                affObj[shortKey] = Mathf.Clamp(prev + pct, 0, 100);
+                                sigBuilder.Append(',').Append(shortKey).Append('=').Append(pct / 5);
+                            }
+                        }
+                    }
+
+                    JObject res = new JObject { ["s"] = mainPct };
+                    if (extraPct > 0) res["ex"] = extraPct;
+                    if (affObj != null && affObj.Count > 0) res["st"] = affObj;
+                    sig = sigBuilder.ToString();
+                    return res;
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            private static string MapStatusKey(int index)
+            {
+                if (_statusEnumNames != null && index >= 0 && index < _statusEnumNames.Length)
+                {
+                    string name = _statusEnumNames[index].ToLowerInvariant();
+                    if (name.Contains("injur")) return "inj";
+                    if (name.Contains("hung")) return "hun";
+                    if (name.Contains("pois")) return "poi";
+                    if (name.Contains("cold") || name.Contains("freez")) return "cld";
+                    if (name.Contains("hot") || name.Contains("burn") || name.Contains("heat")) return "hot";
+                    if (name.Contains("drows") || name.Contains("sleep")) return "drw";
+                    if (name.Contains("curs")) return "cur";
+                    if (name.Contains("weight")) return "wt";
+                    if (name.Contains("thorn")) return "thn";
+                    if (name.Contains("spore")) return "spr";
+                    if (name.Contains("web") || name.Contains("crab")) return "web";
+                    return "";
+                }
+                // 兜底索引映射 (PEAK 常见 STATUSTYPE 顺序)
+                switch (index)
+                {
+                    case 0: return "inj";
+                    case 1: return "hun";
+                    case 2: return "cld";
+                    case 3: return "poi";
+                    case 4: return "web";
+                    case 5: return "cur";
+                    case 6: return "drw";
+                    case 7: return "wt";
+                    case 8: return "hot";
+                    case 9: return "thn";
+                    case 10: return "spr";
+                    default: return "";
+                }
+            }
+
+            public static JObject ReadInventory(Character c, out string sig)
+            {
+                sig = "";
+                try
+                {
+                    EnsureProbed(c);
+                    if (c == null) return null;
+
+                    int selected = ReadSelectedSlotIndex(c);
+                    StringBuilder sigBuilder = new StringBuilder(64);
+                    sigBuilder.Append(selected);
+
+                    JArray slotsArr = new JArray();
+                    JArray bagArr = null;
+                    bool hasBag = false;
+
+                    object playerObj = _fPlayer != null ? _fPlayer.GetValue(c) : null;
+                    if (playerObj != null && _fItemSlots != null)
+                    {
+                        Array slots = _fItemSlots.GetValue(playerObj) as Array;
+                        if (slots != null)
+                        {
+                            int n = Math.Min(slots.Length, 4);
+                            for (int i = 0; i < n; i++)
+                            {
+                                JObject itemJson = ReadSlotObject(slots.GetValue(i), sigBuilder);
+                                slotsArr.Add(itemJson != null ? (JToken)itemJson : JValue.CreateNull());
+                            }
+                        }
+
+                        if (_fBackpackSlot != null)
+                        {
+                            object bpSlot = _fBackpackSlot.GetValue(playerObj);
+                            if (bpSlot != null)
+                            {
+                                hasBag = ReadBackpackSlots(bpSlot, out bagArr, sigBuilder);
+                            }
+                        }
+                    }
+
+                    // 若未能从 player.itemSlots 读出，至少兜底当前手持物品
+                    if (slotsArr.Count == 0 && c.data != null && c.data.currentItem != null)
+                    {
+                        JObject held = ReadItemInstance(c.data.currentItem, sigBuilder);
+                        if (held != null)
+                        {
+                            slotsArr.Add(held);
+                            selected = 0;
+                        }
+                    }
+
+                    JObject res = new JObject
+                    {
+                        ["sel"] = selected,
+                        ["slots"] = slotsArr
+                    };
+                    if (hasBag)
+                    {
+                        res["hasBag"] = true;
+                        if (bagArr != null && bagArr.Count > 0) res["bag"] = bagArr;
+                    }
+                    sig = sigBuilder.ToString();
+                    return res;
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            private static int ReadSelectedSlotIndex(Character c)
+            {
+                try
+                {
+                    if (c.refs == null || c.refs.items == null || _fSelectedSlot == null) return -1;
+                    object opt = _fSelectedSlot.GetValue(c.refs.items);
+                    if (opt == null) return -1;
+                    Type ot = opt.GetType();
+                    PropertyInfo isSomeProp = ot.GetProperty("IsSome");
+                    if (isSomeProp != null && !Convert.ToBoolean(isSomeProp.GetValue(opt, null))) return -1;
+                    PropertyInfo valProp = ot.GetProperty("Value");
+                    if (valProp != null) return Convert.ToInt32(valProp.GetValue(opt, null));
+                }
+                catch
+                {
+                }
+                return -1;
+            }
+
+            private static JObject ReadSlotObject(object slotObj, StringBuilder sig)
+            {
+                if (slotObj == null) { sig.Append("|_"); return null; }
+                try
+                {
+                    BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                    Type st = slotObj.GetType();
+
+                    // 优先读 prefab (Item) 与 data (ItemInstanceData)
+                    FieldInfo fPrefab = st.GetField("prefab", flags);
+                    object prefabObj = fPrefab != null ? fPrefab.GetValue(slotObj) : null;
+                    if (prefabObj == null)
+                    {
+                        sig.Append("|_");
+                        return null;
+                    }
+
+                    Item item = prefabObj as Item;
+                    string key = ExtractItemKey(prefabObj);
+                    if (string.IsNullOrEmpty(key)) { sig.Append("|_"); return null; }
+
+                    int itemId = ExtractItemId(prefabObj);
+                    FieldInfo fData = st.GetField("data", flags);
+                    object instData = fData != null ? fData.GetValue(slotObj) : (item != null ? item.data : null);
+                    int uses = ExtractItemUses(instData);
+
+                    sig.Append('|').Append(key).Append(':').Append(uses);
+                    JObject obj = new JObject { ["k"] = key };
+                    if (itemId > 0) obj["id"] = itemId;
+                    if (uses > 0) obj["u"] = uses;
+                    return obj;
+                }
+                catch
+                {
+                    sig.Append("|_");
+                    return null;
+                }
+            }
+
+            private static bool ReadBackpackSlots(object bpSlot, out JArray bagArr, StringBuilder sig)
+            {
+                bagArr = null;
+                try
+                {
+                    BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                    Type bt = bpSlot.GetType();
+
+                    // 检查是否背着背包 (hasBackpack 或 prefab != null)
+                    bool hasBag = false;
+                    PropertyInfo pHas = bt.GetProperty("hasBackpack", flags);
+                    if (pHas != null)
+                    {
+                        hasBag = Convert.ToBoolean(pHas.GetValue(bpSlot, null));
+                    }
+                    else
+                    {
+                        FieldInfo fHas = bt.GetField("hasBackpack", flags);
+                        if (fHas != null) hasBag = Convert.ToBoolean(fHas.GetValue(bpSlot));
+                    }
+                    if (!hasBag)
+                    {
+                        FieldInfo fPrefab = bt.GetField("prefab", flags);
+                        if (fPrefab != null && fPrefab.GetValue(bpSlot) != null) hasBag = true;
+                    }
+                    if (!hasBag) return false;
+
+                    sig.Append("|B");
+                    FieldInfo fData = bt.GetField("data", flags);
+                    object instData = fData != null ? fData.GetValue(bpSlot) : null;
+                    object bpData = ExtractBackpackData(instData);
+                    if (bpData == null) return true;
+
+                    FieldInfo fSlots = bpData.GetType().GetField("itemSlots", flags);
+                    Array innerSlots = fSlots != null ? fSlots.GetValue(bpData) as Array : null;
+                    if (innerSlots == null) return true;
+
+                    bagArr = new JArray();
+                    int n = Math.Min(innerSlots.Length, 6);
+                    for (int i = 0; i < n; i++)
+                    {
+                        JObject itemJson = ReadSlotObject(innerSlots.GetValue(i), sig);
+                        bagArr.Add(itemJson != null ? (JToken)itemJson : JValue.CreateNull());
+                    }
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            private static object ExtractBackpackData(object instData)
+            {
+                if (instData == null) return null;
+                try
+                {
+                    FieldInfo fDict = instData.GetType().GetField("data",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    IDictionary dict = fDict != null ? fDict.GetValue(instData) as IDictionary : null;
+                    if (dict == null) return null;
+                    foreach (DictionaryEntry kv in dict)
+                    {
+                        if (kv.Value != null && kv.Value.GetType().Name.IndexOf("Backpack", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return kv.Value;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                return null;
+            }
+
+            private static JObject ReadItemInstance(Item item, StringBuilder sig)
+            {
+                if (item == null) return null;
+                string key = ExtractItemKey(item);
+                if (string.IsNullOrEmpty(key)) return null;
+                int id = ExtractItemId(item);
+                int uses = ExtractItemUses(item.data);
+                sig.Append('|').Append(key).Append(':').Append(uses);
+                JObject obj = new JObject { ["k"] = key };
+                if (id > 0) obj["id"] = id;
+                if (uses > 0) obj["u"] = uses;
+                return obj;
+            }
+
+            private static string ExtractItemKey(object itemObj)
+            {
+                try
+                {
+                    Component comp = itemObj as Component;
+                    string raw = comp != null && comp.gameObject != null ? comp.gameObject.name : "";
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        UnityEngine.Object uo = itemObj as UnityEngine.Object;
+                        if (uo != null) raw = uo.name;
+                    }
+                    if (string.IsNullOrEmpty(raw)) return "";
+                    int cloneIdx = raw.IndexOf("(Clone)", StringComparison.OrdinalIgnoreCase);
+                    if (cloneIdx >= 0) raw = raw.Substring(0, cloneIdx);
+                    return raw.Trim();
+                }
+                catch
+                {
+                    return "";
+                }
+            }
+
+            private static int ExtractItemId(object itemObj)
+            {
+                try
+                {
+                    FieldInfo f = itemObj.GetType().GetField("itemID",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (f != null) return Convert.ToInt32(f.GetValue(itemObj));
+                }
+                catch
+                {
+                }
+                return 0;
+            }
+
+            private static int ExtractItemUses(object instData)
+            {
+                try
+                {
+                    ItemInstanceData data = instData as ItemInstanceData;
+                    if (data == null || data.data == null) return 0;
+                    DataEntryValue raw;
+                    if (data.data.TryGetValue(DataEntryKey.ItemUses, out raw))
+                    {
+                        OptionableIntItemData uses = raw as OptionableIntItemData;
+                        if (uses != null && uses.HasData && uses.Value > 0) return uses.Value;
+                    }
+                }
+                catch
+                {
+                }
+                return 0;
+            }
+        }
+    }
+}

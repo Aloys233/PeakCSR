@@ -17,6 +17,9 @@ import {
 } from "./domains/player/profile.js";
 import { mountEloChart } from "./domains/player/chart.js";
 import { presenceCard, presenceTrend, mountPresenceChart } from "./domains/presence/view.js";
+import { createLiveMatchStream } from "./domains/presence/live-stream.js";
+import { formatLiveClock, patchLiveSection } from "./domains/presence/live-view.js";
+import { ensureItemAtlas } from "./core/items.js";
 import { SR_KINDS, speedrunBoard, speedrunGrid, speedrunHero, speedrunToolbar } from "./domains/speedrun/view.js";
 import { rulesPage } from "./domains/rules/view.js";
 
@@ -741,15 +744,93 @@ function bindProfileToggles() {
   });
 }
 
-// ===== 实时在线 =====
+// ===== 实时在线 (含峰顶篝火 SSE 实时对局) =====
 async function renderPresence() {
   const { version, signal } = beginPage("presence", "实时在线");
   loadingPage(4);
 
   let chartCleanup = () => {};
   let timerId = null;
+  let clockTimerId = null;
+  let liveStream = null;
   let lastLoadedAt = 0;
   let refreshing = false;
+  let liveFilter = "all";
+  const expandedLiveIds = new Set();
+  let liveState = { status: "connecting", pauseReason: "", matches: [], serverClockOffsetMs: 0, lastEventAt: 0 };
+
+  const bindLiveShell = (root) => {
+    const resumeBtn = root.querySelector("#live-resume-btn");
+    if (resumeBtn && !resumeBtn.dataset.bound && liveStream) {
+      resumeBtn.dataset.bound = "1";
+      resumeBtn.addEventListener("click", () => liveStream.resume());
+    }
+    root.querySelectorAll("[data-live-filter]").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.liveFilter || "all";
+        if (next === liveFilter) return;
+        liveFilter = next;
+        paintLive();
+      });
+    });
+  };
+
+  const bindLiveCards = (root) => {
+    mountGradeStars(root);
+    root.querySelectorAll("[data-live-toggle]").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.liveToggle || "";
+        if (!id) return;
+        const card = btn.closest(".live-card");
+        const drawer = card ? card.querySelector(".live-splits-drawer") : null;
+        if (expandedLiveIds.has(id)) {
+          expandedLiveIds.delete(id);
+          btn.setAttribute("aria-expanded", "false");
+          if (card) card.classList.remove("is-open");
+          if (drawer) drawer.hidden = true;
+        } else {
+          expandedLiveIds.add(id);
+          btn.setAttribute("aria-expanded", "true");
+          if (card) card.classList.add("is-open");
+          if (drawer) drawer.hidden = false;
+        }
+      });
+    });
+  };
+
+  const paintLive = () => {
+    if (isStale(version)) return;
+    const slot = document.getElementById("live-matches-slot");
+    if (!slot) return;
+    const serverNow = liveStream ? liveStream.getServerNow() : Date.now();
+    patchLiveSection(slot, {
+      status: liveState.status,
+      pauseReason: liveState.pauseReason,
+      matches: liveState.matches,
+      filter: liveFilter,
+      expandedIds: expandedLiveIds,
+      serverNow,
+      onBindShell: bindLiveShell,
+      onNewCards: bindLiveCards
+    });
+  };
+
+  const tickLiveClocks = () => {
+    if (isStale(version) || document.hidden) return;
+    const slot = document.getElementById("live-matches-slot");
+    if (!slot) return;
+    const now = liveStream ? liveStream.getServerNow() : Date.now();
+    slot.querySelectorAll("[data-live-clock]").forEach((el) => {
+      const start = Number(el.dataset.liveClock);
+      if (Number.isFinite(start) && start > 0) {
+        el.textContent = formatLiveClock(Math.max(0, now - start));
+      }
+    });
+  };
 
   const paintPresence = (summary, trend) => {
     chartCleanup();
@@ -806,11 +887,22 @@ async function renderPresence() {
       api("/presence/trend?hours=24", { ttlMs: 15000, signal }).catch(() => ({ hours: 24, points: [] }))
     ]);
     if (isStale(version)) return;
-    app.innerHTML = `<div class="page-masthead enter"><div><div class="eyebrow">LIVE PRESENCE</div><h1>实时在线</h1>
-      <p>此刻有多少攀登者正在 PCSR 的大本营里排队、激战或安静地观战，以及他们各自挂在哪个赛制与天阶。</p></div>
+    app.innerHTML = `<div class="page-masthead enter"><div><div class="eyebrow">LIVE PRESENCE &amp; SUMMIT FIRE</div><h1>实时在线</h1>
+      <p>实时直击全服正在进行的 1v1 同步竞速对局，同时查看大本营当前排队分布与 24 小时在线曲线。</p></div>
       <div class="page-total"><strong id="presence-total-count">${integer(summary.online)}</strong><span>人正在 PCSR 中</span></div></div>
+      <div id="live-matches-slot"></div>
       <div id="presence-body"></div>`;
+    paintLive();
     paintPresence(summary, trend);
+
+    ensureItemAtlas(() => paintLive());
+    liveStream = createLiveMatchStream({
+      onStateChange(next) {
+        liveState = next;
+        paintLive();
+      }
+    });
+    clockTimerId = setInterval(tickLiveClocks, 1000);
 
     timerId = setInterval(() => {
       if (!document.hidden) loadPresence(false);
@@ -824,6 +916,8 @@ async function renderPresence() {
 
     cleanup = () => {
       if (timerId) clearInterval(timerId);
+      if (clockTimerId) clearInterval(clockTimerId);
+      if (liveStream) liveStream.destroy();
       document.removeEventListener("visibilitychange", onVisibility);
       chartCleanup();
     };

@@ -1,6 +1,7 @@
 const PRODUCTION_HOST = "pcsr.dbjd.cafenya.top";
 const REMOTE_API = `https://${PRODUCTION_HOST}/api`;
-const API_BASE = location.hostname === PRODUCTION_HOST ? "/api" : REMOTE_API;
+const USE_LOCAL_API = location.hostname === PRODUCTION_HOST || new URLSearchParams(location.search).get("localApi") === "1";
+const API_BASE = USE_LOCAL_API ? "/api" : REMOTE_API;
 const TIMEOUT_MS = 12000;
 const DEFAULT_TTL_MS = 20000;
 const MAX_CACHE_ENTRIES = 60;

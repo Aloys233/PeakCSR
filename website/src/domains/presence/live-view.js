@@ -1,0 +1,756 @@
+import { esc, flag, icon } from "../../core/dom.js";
+import { clockMs, integer, percent } from "../../core/format.js";
+import {
+  ascentMultiplier, biomeByKey, formatInfo, PURE_BODY_MULTIPLIER,
+  SPRINT_FACTOR, tierInfo
+} from "../../core/game.js";
+import { gradePill } from "../../core/grade.js";
+import { renderItemSlotHtml } from "../../core/items.js";
+
+// PEAK 原版状态图标 (website/assets/status/*.png + CSS mask 原色着色)
+const AFFLICTION_DEFS = [
+  { key: "inj", name: "受伤", color: "#FF5300", icon: "./assets/status/Injury.png" },
+  { key: "hun", name: "饥饿", color: "#FFBD16", icon: "./assets/status/Hunger.png" },
+  { key: "hot", name: "灼热", color: "#E1222C", icon: "./assets/status/Hot.png" },
+  { key: "drw", name: "困倦", color: "#FF5CA4", icon: "./assets/status/Drowsy.png" },
+  { key: "cld", name: "寒冷", color: "#00BCFF", icon: "./assets/status/Cold.png" },
+  { key: "poi", name: "中毒", color: "#A139FF", icon: "./assets/status/Poison.png" },
+  { key: "cur", name: "诅咒", color: "#7C3AED", icon: "./assets/status/Curse.png" },
+  { key: "spr", name: "孢子", color: "#B86B74", icon: "./assets/status/Spores.png" },
+  { key: "thn", name: "荆棘", color: "#8BA600", icon: "./assets/status/Thorns.png" },
+  { key: "web", name: "粘滞", color: "#CBD5E1", icon: "./assets/status/Web.png" },
+  { key: "wt", name: "负重", color: "#94A3B8", icon: "./assets/status/Weight.png" }
+];
+
+const EXTRA_STAMINA_ICON = "./assets/status/Stamina.png";
+
+function renderStatusMask(iconUrl, className = "live-aff-ico") {
+  const safe = esc(iconUrl);
+  return `<i class="${className}" style="-webkit-mask-image:url('${safe}');mask-image:url('${safe}')" aria-hidden="true"></i>`;
+}
+
+export const LIVE_FILTERS = [
+  { key: "all", label: "全部" },
+  { key: "0", label: "全山标准" },
+  { key: "1", label: "高难天阶" },
+  { key: "2", label: "单群系冲刺" },
+  { key: "pure", label: "纯体术" }
+];
+
+export function filterLiveMatches(matches, filterKey) {
+  const list = Array.isArray(matches) ? matches : [];
+  if (!filterKey || filterKey === "all") return list;
+  if (filterKey === "pure") return list.filter((m) => Number(m.playstyle) === 1);
+  const fmt = Number(filterKey);
+  return list.filter((m) => Number(m.format) === fmt);
+}
+
+// 粗估预期 ELO 涨跌 (仅观赛参考，按标准 K=32 + 天阶/纯体术/冲刺倍率估算)
+function estimateEloStakes(match, pA, pB) {
+  if (!match?.rated || !pA || !pB) return null;
+  const rA = Number(pA.elo) || 1000;
+  const rB = Number(pB.elo) || 1000;
+  const expA = 1 / (1 + Math.pow(10, (rB - rA) / 400));
+  let mult = ascentMultiplier(match.ascent);
+  if (Number(match.playstyle) === 1) mult *= PURE_BODY_MULTIPLIER;
+  if (Number(match.format) === 2) mult *= SPRINT_FACTOR;
+  const k = 32 * mult;
+  return {
+    winA: Math.max(1, Math.round(k * (1 - expA))),
+    winB: Math.max(1, Math.round(k * expA))
+  };
+}
+
+export function formatLiveClock(ms) {
+  const raw = Math.max(0, Number(ms) || 0);
+  const totalSec = Math.floor(raw / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function compactSplitTime(ms) {
+  const raw = Number(ms) || 0;
+  if (raw <= 0) return "—";
+  const totalSec = Math.floor(raw / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (v) => String(v).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+function compactLag(lagMs) {
+  const sec = Math.abs(Number(lagMs) || 0) / 1000;
+  if (sec < 0.05) return "";
+  if (sec >= 60) {
+    const m = Math.floor(sec / 60);
+    const s = (sec % 60).toFixed(1).padStart(4, "0");
+    return `+${m}:${s}`;
+  }
+  return `+${sec.toFixed(1)}`;
+}
+
+function stateBadge(match) {
+  switch (match.state) {
+    case "loading":
+      return `<span class="live-phase is-prep">加载岛屿中</span>`;
+    case "countdown":
+      return `<span class="live-phase is-prep">开赛倒计时</span>`;
+    case "finishing":
+      return `<span class="live-phase is-finishing">冲线倒计时</span>`;
+    case "finished":
+      return `<span class="live-phase is-finished">刚刚冲线</span>`;
+    default:
+      return `<span class="live-phase is-running"><i aria-hidden="true"></i>激战中</span>`;
+  }
+}
+
+function renderStaminaBar(player) {
+  const st = player?.stamina;
+  if (!st) {
+    return `<div class="live-stamina is-unavailable" data-tip="等待该选手客户端上报体征">
+      <div class="live-stamina-track"><span class="live-stamina-placeholder">体征同步中…</span></div>
+    </div>`;
+  }
+
+  const main = Math.min(100, Math.max(0, integer(st.s)));
+  const extra = Math.min(100, Math.max(0, integer(st.ex)));
+  const aff = st.st && typeof st.st === "object" ? st.st : {};
+
+  let affTotal = 0;
+  const affSegs = [];
+  const tipParts = [`主体力 ${main}%`];
+  if (extra > 0) tipParts.push(`额外体力 +${extra}%`);
+
+  for (const def of AFFLICTION_DEFS) {
+    const v = Math.min(100, Math.max(0, integer(aff[def.key])));
+    if (v <= 0) continue;
+    affTotal += v;
+    affSegs.push({ ...def, value: v });
+    tipParts.push(`${def.name} ${v}%`);
+  }
+
+  // 右侧异常从右往左挤压体力上限; 总异常不超过 100%
+  const clampedAffTotal = Math.min(100, affTotal);
+  const scale = affTotal > 100 ? 100 / affTotal : 1;
+  const usableCap = Math.max(0, 100 - clampedAffTotal);
+  const mainWidth = Math.min(usableCap, main);
+  // 额外体力画在主体力右侧，或叠在可用区间内
+  const extraLeft = Math.min(100 - Math.min(100, extra), mainWidth);
+  const extraWidth = Math.min(100 - extraLeft, extra);
+
+  const affHtml = affSegs.map((seg) => {
+    const wNum = seg.value * scale;
+    const w = wNum.toFixed(1);
+    // 较宽的异常段内嵌一枚原版 PNG mask 小图标，还原 PEAK 体力条质感
+    const innerIcon = wNum >= 11 ? renderStatusMask(seg.icon, "live-aff-bar-ico") : "";
+    return `<span class="live-aff-seg" style="width:${w}%;background:${seg.color}">${innerIcon}</span>`;
+  }).join("");
+
+  const chipItems = [];
+  if (extra > 0) {
+    chipItems.push(`<span class="live-aff-chip is-extra" data-tip="额外体力 +${extra}%">${renderStatusMask(EXTRA_STAMINA_ICON)}<b class="mono">+${extra}</b></span>`);
+  }
+  for (const s of affSegs.slice(0, 4)) {
+    chipItems.push(`<span class="live-aff-chip" style="--aff-c:${s.color}" data-tip="${esc(s.name)} ${s.value}%">${renderStatusMask(s.icon)}<b class="mono">${s.value}</b></span>`);
+  }
+  if (affSegs.length > 4) {
+    chipItems.push(`<span class="live-aff-chip is-more mono">+${affSegs.length - 4}</span>`);
+  }
+  const labelRight = chipItems.join("");
+
+  return `<div class="live-stamina" data-tip="体力与状态" data-tip-sub="${esc(tipParts.join(" · "))}">
+    <div class="live-stamina-head">
+      <span class="live-stamina-label">体力 <strong class="mono">${main}%</strong>${extra > 0 ? `<em class="live-stamina-extra mono">+${extra}%</em>` : ""}</span>
+      <span class="live-stamina-chips">${labelRight}</span>
+    </div>
+    <div class="live-stamina-track" role="meter" aria-label="${esc(player.name)} 体力 ${main}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${main}">
+      <span class="live-stamina-main" style="width:${mainWidth}%"></span>
+      ${affSegs.length ? `<span class="live-stamina-affs">${affHtml}</span>` : ""}
+    </div>
+    ${extra > 0 ? `<div class="live-stamina-bonus-track" aria-label="额外体力 ${extra}%"><span class="live-stamina-bonus" style="width:${extra}%"></span></div>` : ""}
+  </div>`;
+}
+
+function renderInventory(player) {
+  const inv = player?.inv;
+  if (!inv) {
+    return `<div class="live-inv is-unavailable" data-tip="该选手未上报物品栏 (可能为旧版客户端)">
+      <span class="live-inv-label">物品栏</span>
+      <span class="live-inv-muted">${player?.authoritative ? "空手" : "旧版客户端未同步"}</span>
+    </div>`;
+  }
+
+  const sel = Number.isInteger(inv.sel) ? inv.sel : -1;
+  const rawSlots = Array.isArray(inv.slots) ? inv.slots : [];
+  const slotCount = Math.max(3, Math.min(4, rawSlots.length));
+  const handSlots = [];
+  for (let i = 0; i < slotCount; i += 1) {
+    handSlots.push(renderItemSlotHtml(rawSlots[i] || null, { selected: sel === i }));
+  }
+
+  let bagHtml = "";
+  if (inv.hasBag) {
+    const rawBag = Array.isArray(inv.bag) ? inv.bag : [];
+    const bagItems = [];
+    const bagCount = Math.max(4, Math.min(4, rawBag.length));
+    for (let i = 0; i < bagCount; i += 1) {
+      bagItems.push(renderItemSlotHtml(rawBag[i] || null, { mini: true }));
+    }
+    bagHtml = `<div class="live-bag" data-tip="背包槽位"><span class="live-bag-tag">包</span><div class="live-bag-slots">${bagItems.join("")}</div></div>`;
+  }
+
+  return `<div class="live-inv">
+    <div class="live-hand-slots" aria-label="${esc(player.name)} 手持物品栏">${handSlots.join("")}</div>
+    ${bagHtml}
+  </div>`;
+}
+
+function renderPlayerPanel(match, player, sideIndex, stakeDelta) {
+  const isWinner = match.state === "finished" && match.winnerId && match.winnerId === player.steamId;
+  const tier = tierInfo(player.tier);
+  const biome = biomeByKey(player.biome);
+  const progress = Math.min(1, Math.max(0, Number(player.progress) || 0));
+  const statusPills = [];
+
+  if (isWinner) {
+    statusPills.push(`<span class="live-pstate is-win">胜者</span>`);
+  }
+  if (Number(player.peakMs) > 0) {
+    statusPills.push(`<span class="live-pstate is-peak mono">已登顶 ${esc(clockMs(player.peakMs))}</span>`);
+  } else if (Number(player.deaths) > 0) {
+    statusPills.push(`<span class="live-pstate is-dead">阵亡 ×${integer(player.deaths)}</span>`);
+  } else if (player.down) {
+    statusPills.push(`<span class="live-pstate is-down">倒地</span>`);
+  }
+  if (player.nadir) {
+    statusPills.push(`<span class="live-pstate is-nadir">天底</span>`);
+  }
+  if (player.online === false && match.state !== "finished") {
+    statusPills.push(`<span class="live-pstate is-offline">信号弱</span>`);
+  }
+
+  const biomeBadge = biome
+    ? `<span class="live-biome-pill" style="--b-c:${biome.hex}" data-tip="当前已达群系 · ${esc(biome.name)}"><i aria-hidden="true"></i>${esc(biome.name)}</span>`
+    : `<span class="live-biome-pill is-unknown">攀登中</span>`;
+
+  const streakHtml = integer(player.streak) >= 3
+    ? `<span class="live-streak mono" data-tip="当前连胜">${integer(player.streak)}连胜</span>`
+    : "";
+
+  const stakeHtml = stakeDelta && match.state !== "finished"
+    ? `<span class="live-stake mono" data-tip="本局若胜预计 ELO 涨幅">+${stakeDelta}</span>`
+    : "";
+
+  return `<div class="live-player ${sideIndex === 0 ? "is-left" : "is-right"}${isWinner ? " is-winner" : ""}${Number(player.deaths) > 0 ? " is-fallen" : ""}" data-live-side="${sideIndex}">
+    <div class="live-player-head">
+      <div class="live-player-id">
+        ${flag(player.country)}
+        <a class="live-player-name" href="#/player/${encodeURIComponent(player.steamId)}">${esc(player.name || "匿名攀登者")}</a>
+        ${streakHtml}
+      </div>
+      <div class="live-player-elo mono">
+        <span class="live-tier-dot" style="background:${tier.hex}" data-tip="${esc(tier.name)}"></span>
+        <span>${integer(player.elo, 1000)}</span>
+        ${stakeHtml}
+      </div>
+    </div>
+    <div class="live-progress-row">
+      ${biomeBadge}
+      <div class="live-pbar" aria-label="攀爬进度 ${percent(progress)}">
+        <i style="width:${(progress * 100).toFixed(1)}%${biome ? `;--bar-c:${biome.hex}` : ""}"></i>
+      </div>
+      <span class="live-progress-pct mono">${percent(progress)}</span>
+    </div>
+    <div class="live-pstates"${statusPills.length ? "" : " hidden"}>${statusPills.join("")}</div>
+    <div class="live-stamina-slot">${renderStaminaBar(player)}</div>
+    <div class="live-inv-slot">${renderInventory(player)}</div>
+  </div>`;
+}
+
+function alignLiveSplits(leftSplits, rightSplits) {
+  const left = Array.isArray(leftSplits) ? leftSplits : [];
+  const right = Array.isArray(rightSplits) ? rightSplits : [];
+  const rightByKey = new Map();
+  for (const s of right) {
+    const k = String(s?.k || "").toUpperCase();
+    if (k && !rightByKey.has(k)) rightByKey.set(k, s);
+  }
+  const seen = new Set();
+  const rows = [];
+  for (const l of left) {
+    const k = String(l?.k || "").toUpperCase();
+    if (!k) continue;
+    seen.add(k);
+    rows.push({ key: k, left: l, right: rightByKey.get(k) || null });
+  }
+  for (const r of right) {
+    const k = String(r?.k || "").toUpperCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    rows.push({ key: k, left: null, right: r });
+  }
+  return rows;
+}
+
+function renderLiveSplitsDrawer(match, pA, pB) {
+  const rows = alignLiveSplits(pA?.splits, pB?.splits);
+  if (!rows.length) {
+    return `<div class="live-splits-empty">双方暂未点亮首个篝火，打卡后将实时显示分段领先差。</div>`;
+  }
+
+  const rowsHtml = rows.map((row) => {
+    const biome = biomeByKey(row.key);
+    const label = biome ? biome.name : row.key;
+    const lMs = Number(row.left?.ms) || 0;
+    const rMs = Number(row.right?.ms) || 0;
+    const hasBoth = lMs > 0 && rMs > 0;
+    const leftLead = hasBoth && lMs < rMs - 50;
+    const rightLead = hasBoth && rMs < lMs - 50;
+    const leftLag = rightLead ? compactLag(lMs - rMs) : "";
+    const rightLag = leftLead ? compactLag(rMs - lMs) : "";
+
+    return `<div class="svs-row">
+      <span class="svs-lag is-left mono">${esc(leftLag)}</span>
+      <span class="svs-time is-left mono${leftLead ? " is-lead" : ""}${lMs <= 0 ? " is-empty" : ""}">${lMs > 0 ? `${esc(compactSplitTime(lMs))}${row.left?.est ? '<sup class="svs-est">~</sup>' : ""}` : "—"}</span>
+      <span class="svs-dot-slot">${leftLead ? '<i class="svs-dot is-left" aria-hidden="true"></i>' : ""}</span>
+      <span class="svs-biome">${esc(label)}</span>
+      <span class="svs-dot-slot">${rightLead ? '<i class="svs-dot is-right" aria-hidden="true"></i>' : ""}</span>
+      <span class="svs-time is-right mono${rightLead ? " is-lead" : ""}${rMs <= 0 ? " is-empty" : ""}">${rMs > 0 ? `${esc(compactSplitTime(rMs))}${row.right?.est ? '<sup class="svs-est">~</sup>' : ""}` : "—"}</span>
+      <span class="svs-lag is-right mono">${esc(rightLag)}</span>
+    </div>`;
+  }).join("");
+
+  return `<div class="svs-board live-svs-board" role="table" aria-label="实时篝火分段对比">
+    <div class="svs-players">
+      <span class="svs-player is-left"><i class="svs-dot is-left" aria-hidden="true"></i><span>${esc(pA?.name || "选手 A")}</span></span>
+      <span class="svs-player-sep" aria-hidden="true"></span>
+      <span class="svs-player is-right"><span>${esc(pB?.name || "选手 B")}</span><i class="svs-dot is-right" aria-hidden="true"></i></span>
+    </div>
+    <div class="svs-body">${rowsHtml}</div>
+  </div>`;
+}
+
+export function renderLiveMatchCard(match, { serverNow = Date.now(), expanded = false } = {}) {
+  const players = Array.isArray(match.players) ? match.players : [];
+  const pA = players[0] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
+  const pB = players[1] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
+
+  const fmt = formatInfo(match.format);
+  const isPure = Number(match.playstyle) === 1;
+  const maxElo = Math.max(integer(pA.elo, 1000), integer(pB.elo, 1000));
+  const isFeatured = maxElo >= 1500 && match.state !== "finished";
+  const stakes = estimateEloStakes(match, pA, pB);
+  const splitCount = Math.max(
+    Array.isArray(pA.splits) ? pA.splits.length : 0,
+    Array.isArray(pB.splits) ? pB.splits.length : 0
+  );
+
+  let clockHtml = `<span class="live-clock mono is-idle">准备中</span>`;
+  if (match.state === "finished") {
+    const finishMs = Math.max(Number(pA.peakMs) || 0, Number(pB.peakMs) || 0)
+      || (match.endedAt && match.startedAt ? Math.max(0, match.endedAt - match.startedAt) : 0);
+    clockHtml = `<span class="live-clock mono is-done">${finishMs > 0 ? esc(formatLiveClock(finishMs)) : "已结束"}</span>`;
+  } else if (Number(match.startedAt) > 0) {
+    const elapsed = Math.max(0, serverNow - Number(match.startedAt));
+    clockHtml = `<span class="live-clock mono" data-live-clock="${Number(match.startedAt)}">${esc(formatLiveClock(elapsed))}</span>`;
+  }
+
+  return `<article class="live-card${isFeatured ? " is-featured" : ""}${match.state === "finished" ? " is-finished" : ""}${expanded ? " is-open" : ""}" data-live-id="${esc(match.id)}">
+    <header class="live-card-head">
+      <div class="live-card-tags">
+        ${stateBadge(match)}
+        <span class="tag tag-format">${esc(fmt.name)}</span>
+        ${gradePill(match.ascent, { compact: true })}
+        ${isPure ? '<span class="tag tag-pure">纯体术</span>' : ""}
+        ${match.rated === false ? '<span class="tag tag-warn">不计分</span>' : ""}
+        ${isFeatured ? '<span class="live-featured-tag">焦点对决</span>' : ""}
+      </div>
+      <div class="live-card-meta">
+        ${integer(match.spectators) > 0 ? `<span class="live-spec-pill mono" data-tip="游戏内观战人数">${icon("eye")} ${integer(match.spectators)}</span>` : ""}
+        ${clockHtml}
+      </div>
+    </header>
+    <div class="live-card-arena">
+      ${renderPlayerPanel(match, pA, 0, stakes?.winA)}
+      <div class="live-vs-divider" aria-hidden="true"><span>VS</span></div>
+      ${renderPlayerPanel(match, pB, 1, stakes?.winB)}
+    </div>
+    <footer class="live-card-foot">
+      <button type="button" class="live-splits-toggle" data-live-toggle="${esc(match.id)}" aria-expanded="${expanded ? "true" : "false"}">
+        <span>${splitCount > 0 ? `实时篝火分段 (${splitCount} 段)` : "实时篝火分段"}</span>
+        <span class="live-toggle-chevron" aria-hidden="true">${icon("chevron")}</span>
+      </button>
+      ${match.state === "finished" ? `<a class="text-link live-to-matches" href="#/matches">去战报页看完整结算 ${icon("arrow")}</a>` : ""}
+    </footer>
+    <div class="live-splits-drawer"${expanded ? "" : " hidden"}>
+      ${renderLiveSplitsDrawer(match, pA, pB)}
+    </div>
+  </article>`;
+}
+
+export function renderLiveSection({
+  status = "connecting",
+  pauseReason = "",
+  matches = [],
+  filter = "all",
+  expandedIds = new Set(),
+  serverNow = Date.now()
+} = {}) {
+  const all = Array.isArray(matches) ? matches : [];
+  const activeCount = all.filter((m) => m.state !== "finished").length;
+  const visible = filterLiveMatches(all, filter);
+
+  const filterHtml = LIVE_FILTERS.map((f) => {
+    const selected = filter === f.key;
+    return `<button type="button" class="pill${selected ? " selected" : ""}" data-live-filter="${esc(f.key)}" aria-pressed="${selected ? "true" : "false"}">${esc(f.label)}</button>`;
+  }).join("");
+
+  return `<section class="live-fire-sheet notice-sheet enter" aria-labelledby="live-fire-title">
+    <div class="live-fire-hero">
+      <div class="live-fire-art" aria-hidden="true">
+        <div class="live-fire-glow"></div>
+        <span class="live-spark s1"></span>
+        <span class="live-spark s2"></span>
+        <span class="live-spark s3"></span>
+        <span class="live-spark s4"></span>
+        <svg viewBox="0 0 88 88" fill="none">
+          <path d="M44 16c6 10 17 16 17 31a17 17 0 0 1-34 0c0-8 4-15 8-19 0 6 4 9 6 10-1-8 0-15 3-22Z" fill="url(#lf-flame)"/>
+          <path d="M44 33c4 6 9 10 9 18a9 9 0 0 1-18 0c0-5 2-9 5-12 0 4 2 5 3 6 0-4 0-8 1-12Z" fill="#ffe19c"/>
+          <path d="M22 69 66 57M22 57 66 69" stroke="#eef0f6" stroke-width="6" stroke-linecap="round"/>
+          <defs>
+            <linearGradient id="lf-flame" x1="44" y1="16" x2="44" y2="64" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#ffba52"/>
+              <stop offset=".55" stop-color="#ff7a0f"/>
+              <stop offset="1" stop-color="#d9480f"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <div class="live-fire-copy">
+        <div class="eyebrow">SUMMIT FIRE · LIVE MATCHES</div>
+        <div class="live-fire-title-row">
+          <h2 id="live-fire-title">实时对局</h2>
+          <span class="live-count-pill mono${activeCount === 0 ? " is-zero" : ""}" data-live-count>${activeCount} 场激战中</span>
+        </div>
+        <p>无需输入房间码，公开直击全服正在进行的 1v1 同步竞速——实时同步攀爬进度、体力异常条、手持与背包物品栏及篝火分段。</p>
+      </div>
+      <div class="live-fire-status" data-live-status>
+        ${renderStatusInner(status, pauseReason)}
+      </div>
+    </div>
+    <div class="perforation" aria-hidden="true"></div>
+    <div class="live-fire-toolbar">
+      <div class="pill-group" role="group" aria-label="按赛制筛选实时对局">${filterHtml}</div>
+    </div>
+    <div class="live-fire-body" data-live-body>${renderLiveBodyHtml(all, visible, status, expandedIds, serverNow)}</div>
+  </section>`;
+}
+
+function renderStatusInner(status, pauseReason) {
+  let statusHtml = `<span class="live-conn is-connecting"><i aria-hidden="true"></i>连接实时流…</span>`;
+  if (status === "live") {
+    statusHtml = `<span class="live-conn is-live"><i aria-hidden="true"></i>实时更新</span>`;
+  } else if (status === "paused") {
+    statusHtml = `<span class="live-conn is-paused"><i aria-hidden="true"></i>已暂停</span>
+      <button type="button" class="button button-secondary button-compact" id="live-resume-btn">${icon("retry")} 恢复直播</button>`;
+  } else if (status === "offline") {
+    statusHtml = `<span class="live-conn is-offline"><i aria-hidden="true"></i>重连中</span>
+      <button type="button" class="button button-secondary button-compact" id="live-resume-btn">${icon("retry")} 立即重连</button>`;
+  }
+  return `${statusHtml}${pauseReason ? `<small class="live-pause-note">${esc(pauseReason)}</small>` : ""}`;
+}
+
+function renderLiveBodyHtml(all, visible, status, expandedIds, serverNow) {
+  if (visible.length) {
+    return `<div class="live-card-list" data-live-list>${visible.map((m) => renderLiveMatchCard(m, {
+      serverNow,
+      expanded: expandedIds.has(m.id)
+    })).join("")}</div>`;
+  }
+  if (all.length > 0) {
+    return `<div class="live-empty-box">当前筛选下没有正在进行的对局，试试切换回「全部」。</div>`;
+  }
+  if (status === "connecting") {
+    return `<div class="live-empty-box">正在接通峰顶篝火实时流，稍候片刻…</div>`;
+  }
+  return `<div class="live-empty-box">
+    <div class="live-empty-title">此刻山顶篝火旁还很安静</div>
+    <p>还没有公开进行中的 1v1 对局——去游戏里匹配开一局，这里会 0 延迟亮起你的攀登进度、体力条与物品栏。</p>
+  </div>`;
+}
+
+// 就地增量刷新卡片内部动态数据，避免重建卡片 DOM 导致闪烁、中断过渡或重置篝火动画
+function patchPlayerPanel(el, match, player, stakeDelta) {
+  if (!el || !player) return;
+  const isWinner = match.state === "finished" && match.winnerId && match.winnerId === player.steamId;
+  el.classList.toggle("is-winner", Boolean(isWinner));
+  el.classList.toggle("is-fallen", Number(player.deaths) > 0);
+
+  const progress = Math.min(1, Math.max(0, Number(player.progress) || 0));
+  const biome = biomeByKey(player.biome);
+
+  const pbar = el.querySelector(".live-pbar");
+  if (pbar) pbar.setAttribute("aria-label", `攀爬进度 ${percent(progress)}`);
+  const barFill = el.querySelector(".live-pbar i");
+  if (barFill) {
+    barFill.style.width = `${(progress * 100).toFixed(1)}%`;
+    if (biome) barFill.style.setProperty("--bar-c", biome.hex);
+  }
+  const pctEl = el.querySelector(".live-progress-pct");
+  if (pctEl) pctEl.textContent = percent(progress);
+
+  const biomeEl = el.querySelector(".live-biome-pill");
+  if (biomeEl) {
+    const nextBiomeText = biome ? biome.name : "攀登中";
+    if (biomeEl.dataset.biomeKey !== (biome ? biome.en : "")) {
+      biomeEl.dataset.biomeKey = biome ? biome.en : "";
+      biomeEl.classList.toggle("is-unknown", !biome);
+      if (biome) {
+        biomeEl.style.setProperty("--b-c", biome.hex);
+        biomeEl.setAttribute("data-tip", `当前已达群系 · ${biome.name}`);
+        biomeEl.innerHTML = `<i aria-hidden="true"></i>${esc(nextBiomeText)}`;
+      } else {
+        biomeEl.removeAttribute("data-tip");
+        biomeEl.textContent = nextBiomeText;
+      }
+    }
+  }
+
+  const pstatesEl = el.querySelector(".live-pstates");
+  if (pstatesEl) {
+    const pills = [];
+    if (isWinner) pills.push(`<span class="live-pstate is-win">胜者</span>`);
+    if (Number(player.peakMs) > 0) pills.push(`<span class="live-pstate is-peak mono">已登顶 ${esc(clockMs(player.peakMs))}</span>`);
+    else if (Number(player.deaths) > 0) pills.push(`<span class="live-pstate is-dead">阵亡 ×${integer(player.deaths)}</span>`);
+    else if (player.down) pills.push(`<span class="live-pstate is-down">倒地</span>`);
+    if (player.nadir) pills.push(`<span class="live-pstate is-nadir">天底</span>`);
+    if (player.online === false && match.state !== "finished") pills.push(`<span class="live-pstate is-offline">信号弱</span>`);
+    const nextHtml = pills.join("");
+    if (pstatesEl.dataset.sig !== nextHtml) {
+      pstatesEl.dataset.sig = nextHtml;
+      pstatesEl.innerHTML = nextHtml;
+      pstatesEl.hidden = pills.length === 0;
+    }
+  }
+
+  const staminaSlot = el.querySelector(".live-stamina-slot");
+  if (staminaSlot) {
+    const stSig = JSON.stringify(player.stamina || null);
+    if (staminaSlot.dataset.sig !== stSig) {
+      staminaSlot.dataset.sig = stSig;
+      staminaSlot.innerHTML = renderStaminaBar(player);
+    }
+  }
+
+  const invSlot = el.querySelector(".live-inv-slot");
+  if (invSlot) {
+    const invSig = JSON.stringify(player.inv || null) + "|" + Boolean(player.authoritative);
+    if (invSlot.dataset.sig !== invSig) {
+      invSlot.dataset.sig = invSig;
+      invSlot.innerHTML = renderInventory(player);
+    }
+  }
+
+  const stakeEl = el.querySelector(".live-stake");
+  if (stakeEl && stakeDelta && match.state !== "finished") {
+    stakeEl.textContent = `+${stakeDelta}`;
+  }
+}
+
+function patchMatchCard(card, match, serverNow) {
+  const players = Array.isArray(match.players) ? match.players : [];
+  const pA = players[0] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
+  const pB = players[1] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
+
+  const maxElo = Math.max(integer(pA.elo, 1000), integer(pB.elo, 1000));
+  const isFeatured = maxElo >= 1500 && match.state !== "finished";
+  card.classList.toggle("is-featured", isFeatured);
+  card.classList.toggle("is-finished", match.state === "finished");
+
+  const phaseEl = card.querySelector(".live-phase");
+  if (phaseEl && phaseEl.dataset.state !== match.state) {
+    const wrap = document.createElement("div");
+    wrap.innerHTML = stateBadge(match);
+    const nextPhase = wrap.firstElementChild;
+    if (nextPhase) {
+      nextPhase.dataset.state = match.state;
+      phaseEl.replaceWith(nextPhase);
+    }
+  }
+
+  const metaEl = card.querySelector(".live-card-meta");
+  if (metaEl) {
+    const specEl = metaEl.querySelector(".live-spec-pill");
+    const specs = integer(match.spectators);
+    if (specs > 0) {
+      if (specEl) {
+        if (specEl.dataset.count !== String(specs)) {
+          specEl.dataset.count = String(specs);
+          specEl.innerHTML = `${icon("eye")} ${specs}`;
+        }
+      } else {
+        metaEl.insertAdjacentHTML("afterbegin", `<span class="live-spec-pill mono" data-count="${specs}" data-tip="游戏内观战人数">${icon("eye")} ${specs}</span>`);
+      }
+    } else if (specEl) {
+      specEl.remove();
+    }
+
+    const clockEl = metaEl.querySelector(".live-clock");
+    if (clockEl) {
+      if (match.state === "finished") {
+        const finishMs = Math.max(Number(pA.peakMs) || 0, Number(pB.peakMs) || 0)
+          || (match.endedAt && match.startedAt ? Math.max(0, match.endedAt - match.startedAt) : 0);
+        clockEl.removeAttribute("data-live-clock");
+        clockEl.classList.add("is-done");
+        clockEl.classList.remove("is-idle");
+        clockEl.textContent = finishMs > 0 ? formatLiveClock(finishMs) : "已结束";
+      } else if (Number(match.startedAt) > 0) {
+        clockEl.dataset.liveClock = String(Number(match.startedAt));
+        clockEl.classList.remove("is-idle", "is-done");
+        clockEl.textContent = formatLiveClock(Math.max(0, serverNow - Number(match.startedAt)));
+      }
+    }
+  }
+
+  const stakes = estimateEloStakes(match, pA, pB);
+  const leftPanel = card.querySelector('[data-live-side="0"]');
+  const rightPanel = card.querySelector('[data-live-side="1"]');
+  patchPlayerPanel(leftPanel, match, pA, stakes?.winA);
+  patchPlayerPanel(rightPanel, match, pB, stakes?.winB);
+
+  const splitCount = Math.max(
+    Array.isArray(pA.splits) ? pA.splits.length : 0,
+    Array.isArray(pB.splits) ? pB.splits.length : 0
+  );
+  const toggleLabel = card.querySelector(".live-splits-toggle > span:first-child");
+  if (toggleLabel) {
+    toggleLabel.textContent = splitCount > 0 ? `实时篝火分段 (${splitCount} 段)` : "实时篝火分段";
+  }
+  const drawer = card.querySelector(".live-splits-drawer");
+  if (drawer) {
+    const splitSig = JSON.stringify([pA.splits || [], pB.splits || []]);
+    if (drawer.dataset.sig !== splitSig) {
+      drawer.dataset.sig = splitSig;
+      drawer.innerHTML = renderLiveSplitsDrawer(match, pA, pB);
+    }
+  }
+}
+
+// 仅在首次挂载外框；后续全部就地更新，零闪烁
+export function patchLiveSection(slot, {
+  status = "connecting",
+  pauseReason = "",
+  matches = [],
+  filter = "all",
+  expandedIds = new Set(),
+  serverNow = Date.now(),
+  onBindShell = null,
+  onNewCards = null
+} = {}) {
+  if (!slot) return;
+  const sheet = slot.querySelector(".live-fire-sheet");
+  if (!sheet) {
+    slot.innerHTML = renderLiveSection({ status, pauseReason, matches, filter, expandedIds, serverNow });
+    if (typeof onBindShell === "function") onBindShell(slot);
+    if (typeof onNewCards === "function") onNewCards(slot);
+    return;
+  }
+
+  const all = Array.isArray(matches) ? matches : [];
+  const activeCount = all.filter((m) => m.state !== "finished").length;
+  const visible = filterLiveMatches(all, filter);
+
+  const countEl = sheet.querySelector("[data-live-count]");
+  if (countEl) {
+    countEl.textContent = `${activeCount} 场激战中`;
+    countEl.classList.toggle("is-zero", activeCount === 0);
+  }
+
+  const statusEl = sheet.querySelector("[data-live-status]");
+  const statusKey = `${status}|${pauseReason}`;
+  if (statusEl && statusEl.dataset.sig !== statusKey) {
+    statusEl.dataset.sig = statusKey;
+    statusEl.innerHTML = renderStatusInner(status, pauseReason);
+    if (typeof onBindShell === "function") onBindShell(slot);
+  }
+
+  sheet.querySelectorAll("[data-live-filter]").forEach((btn) => {
+    const selected = btn.dataset.liveFilter === filter;
+    btn.classList.toggle("selected", selected);
+    btn.setAttribute("aria-pressed", String(selected));
+  });
+
+  const bodyEl = sheet.querySelector("[data-live-body]");
+  if (!bodyEl) return;
+
+  if (!visible.length) {
+    const emptyKey = `empty|${all.length > 0}|${status}`;
+    if (bodyEl.dataset.emptySig !== emptyKey) {
+      bodyEl.dataset.emptySig = emptyKey;
+      bodyEl.innerHTML = renderLiveBodyHtml(all, visible, status, expandedIds, serverNow);
+    }
+    return;
+  }
+
+  delete bodyEl.dataset.emptySig;
+  let listEl = bodyEl.querySelector("[data-live-list]");
+  if (!listEl) {
+    bodyEl.innerHTML = `<div class="live-card-list" data-live-list></div>`;
+    listEl = bodyEl.querySelector("[data-live-list]");
+  }
+
+  const existing = new Map();
+  listEl.querySelectorAll(":scope > .live-card[data-live-id]").forEach((node) => {
+    existing.set(node.dataset.liveId, node);
+  });
+
+  const keepIds = new Set(visible.map((m) => m.id));
+  for (const [id, node] of existing.entries()) {
+    if (!keepIds.has(id)) node.remove();
+  }
+
+  let addedNew = false;
+  visible.forEach((match, idx) => {
+    let card = existing.get(match.id);
+    if (card) {
+      // 如果对手从等待变为已就位，重建单张卡片一次以同步完整名称/链接
+      const players = Array.isArray(match.players) ? match.players : [];
+      const rosterSig = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
+      if (card.dataset.rosterSig && card.dataset.rosterSig !== rosterSig) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: expandedIds.has(match.id) });
+        const fresh = tmp.firstElementChild;
+        if (fresh) {
+          fresh.dataset.rosterSig = rosterSig;
+          card.replaceWith(fresh);
+          card = fresh;
+          addedNew = true;
+        }
+      } else {
+        card.dataset.rosterSig = rosterSig;
+        patchMatchCard(card, match, serverNow);
+      }
+    } else {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: expandedIds.has(match.id) });
+      card = tmp.firstElementChild;
+      if (card) {
+        const players = Array.isArray(match.players) ? match.players : [];
+        card.dataset.rosterSig = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
+        listEl.appendChild(card);
+        addedNew = true;
+      }
+    }
+    if (card && listEl.children[idx] !== card) {
+      listEl.insertBefore(card, listEl.children[idx] || null);
+    }
+  });
+
+  if (addedNew && typeof onNewCards === "function") {
+    onNewCards(listEl);
+  }
+}

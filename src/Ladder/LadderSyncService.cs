@@ -563,6 +563,8 @@ namespace PeakCSR
                     // 归档里的 ELO 是本地乐观结算的结论, 与云端权威结算可能不同
                     // 分段只有归档有, ELO 只有云端权威, 这里各取所长
                     ApplyCloudEloVerdict(hit.Data, entry);
+                    // 旧归档的群系标签可能受地图轮换影响, 以分段段名为准
+                    PostMatchReportBuilder.ApplyRouteSignatureFromSplits(hit.Data);
                     if (onDone != null) onDone(hit.Data, "local");
                     return;
                 }

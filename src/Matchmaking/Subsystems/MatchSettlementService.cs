@@ -517,13 +517,32 @@ namespace PeakCSR
                     VoidReason = reason,
                     Playstyle = session.Playstyle,
                     SeedType = session.SeedType,
-                    BiomeCode = _gw.GetBiomeLabel(session.LevelIndex) ?? "",
+                    BiomeCode = ResolveRouteBiomeSignature(session),
                     SegmentWeights = PostMatchReportFactory.BuildSegmentWeights(session.CurrentSegmentPlan),
                     SelfEnteredNadir = session.SelfEnteredNadir,
                     OppEnteredNadir = session.OppEnteredNadir,
                     Integrity = voidIntegrity
                 });
             }
+        }
+
+        // 本局路线签名: 优先从真实赛段段名推导, 失败才回退地图基础签名
+        private string ResolveRouteBiomeSignature(MatchSession session)
+        {
+            try
+            {
+                if (session != null)
+                {
+                    List<BiomeSegment> segs = session.BuildRouteSegments();
+                    string sig = PcsrBiomes.SignatureFromSegments(segs);
+                    if (sig.Length >= 4 && sig.IndexOf('X') < 0) return sig;
+                }
+            }
+            catch
+            {
+            }
+            try { return _gw.GetBiomeLabel(session.LevelIndex) ?? ""; }
+            catch { return ""; }
         }
 
         private void ConcludeMatchInternal(MatchSession session, bool iWon, string reason, bool isVoid, bool selfSummited, string endReason = "")
@@ -667,6 +686,11 @@ namespace PeakCSR
                     durationMs = session.SelfPeakMs > 0 ? session.SelfPeakMs : _gw.TimerElapsedMs;
                     // 攀爬曲线补终点: 我方登顶用权威用时收尾 (对手若已宣告登顶同样补齐)
                     session.Curves.SealSelfFinish(durationMs);
+                }
+                else if (session.OppPeakMs > 0)
+                {
+                    // 败方上报带上已知的对手完赛用时, 供云端落库为胜者用时
+                    durationMs = session.OppPeakMs;
                 }
                 if (session.OppPeakMs > 0) session.Curves.SealOppFinish(session.OppPeakMs);
                 long endElapsedMs = session.WallClockElapsedMs();

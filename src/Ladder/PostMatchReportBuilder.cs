@@ -46,6 +46,20 @@ namespace PeakCSR
             };
         }
 
+        // 用分段段名回推路线签名覆盖旧战报的群系标签 (3.2.0 地图变体会让旧标签失真)
+        public static void ApplyRouteSignatureFromSplits(CsrPostMatchData data)
+        {
+            if (data == null || data.Splits == null || data.Splits.Count == 0) return;
+            List<string> keys = new List<string>(data.Splits.Count);
+            for (int i = 0; i < data.Splits.Count; i++)
+            {
+                CsrSplitRow row = data.Splits[i];
+                if (row != null && !string.IsNullOrEmpty(row.Key)) keys.Add(row.Key);
+            }
+            string sig = PcsrBiomes.SignatureFromKeys(keys);
+            if (sig.Length >= 4 && sig.IndexOf('X') < 0) data.BiomeLabel = sig;
+        }
+
         // 把云端分段套到战报上; 段名真值就是群系英文名, 无需额外映射
         public static void ApplyCloudSplits(CsrPostMatchData data, List<CloudSplitDto> mine, List<CloudSplitDto> theirs)
         {
@@ -103,6 +117,7 @@ namespace PeakCSR
                 }
                 data.Splits.Add(row);
             }
+            ApplyRouteSignatureFromSplits(data);
         }
     }
 }

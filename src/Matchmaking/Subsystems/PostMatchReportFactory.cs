@@ -162,6 +162,13 @@ namespace PeakCSR
             try { segments = session.BuildRouteSegments(); }
             catch { }
 
+            // 路线签名改由真实赛段段名推导 (仅完整路线覆盖, 避免覆盖单群系地图标签)
+            if (segments != null && segments.Count > 0)
+            {
+                string routeSig = PcsrBiomes.SignatureFromSegments(segments);
+                if (routeSig.Length >= 4 && routeSig.IndexOf('X') < 0) data.BiomeLabel = routeSig;
+            }
+
             // RANKED 权威分段: 段名 -> 累计用时
             // 只作为覆盖源, 段名对不上就完全不影响原有逻辑; useRanked 为假时整块跳过
             Dictionary<string, long> rankedByKey = new Dictionary<string, long>();

@@ -114,29 +114,9 @@ export function biomeBySig(sig) {
 // 从接口字段或分段记录还原 5 槽位群系签名 [slot0..slot4]
 // observedOnly=true 时仅使用已实际观测到的分段/当前群系，绝不向后推断未到达群系（严守实时观战盲打红线）
 function extractFullMountainSlots(meta, detail, { observedOnly = false } = {}) {
-  const slots = observedOnly ? ["", "", "", "", ""] : ["S", "", "", "", ""];
-  const rawCode = observedOnly
-    ? ""
-    : String(meta?.biomeCode || detail?.biomeCode || meta?.biomeLabel || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z]/g, "");
+  const slots = ["", "", "", "", ""];
 
-  if (rawCode.length >= 4) {
-    // 4 位路线码（如 SRMV / STAG）展开为 5 个真实攀爬段
-    for (let i = 0; i < Math.min(rawCode.length, 5); i += 1) {
-      const ch = rawCode[i];
-      if (i === 0 && ch === "S") slots[0] = "S";
-      else if (i === 1 && (ch === "T" || ch === "R")) slots[1] = ch;
-      else if (i === 2 && (ch === "A" || ch === "M")) slots[2] = ch;
-      else if (i === 3 && (ch === "V" || ch === "G")) slots[3] = ch;
-      else if (i === 4 && (ch === "K" || ch === "W")) slots[4] = ch;
-    }
-    if (slots[3] === "V" && !slots[4]) slots[4] = "K";
-    if (slots[3] === "G" && !slots[4]) slots[4] = "W";
-  }
-
-  // 用已到达的双方 splits 补齐缺失槽位
+  // 1) 优先采信真实分段群系 (老战报的 biomeCode 可能记录了错误的地图变体)
   const allSplits = [
     ...(Array.isArray(detail?.mySplits) ? detail.mySplits : []),
     ...(Array.isArray(detail?.oppSplits) ? detail.oppSplits : [])
@@ -148,12 +128,29 @@ function extractFullMountainSlots(meta, detail, { observedOnly = false } = {}) {
     const slot = SLOT_BY_SIG[sig];
     if (slot === undefined) continue;
     if (!slots[slot]) slots[slot] = sig;
-    if (!observedOnly) {
-      if (sig === "V" && !slots[4]) slots[4] = "K";
-      if (sig === "K" && !slots[3]) slots[3] = "V";
-      if (sig === "G" && !slots[4]) slots[4] = "W";
-      if (sig === "W" && !slots[3]) slots[3] = "G";
+  }
+
+  if (!observedOnly) {
+    if (!slots[0]) slots[0] = "S";
+    const rawCode = String(meta?.biomeCode || detail?.biomeCode || meta?.biomeLabel || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "");
+    // 2) 用 4 位路线码补齐尚未观测到的槽位 (不覆盖 splits 已确认的真实群系)
+    if (rawCode.length >= 4) {
+      for (let i = 0; i < Math.min(rawCode.length, 4); i += 1) {
+        const ch = rawCode[i];
+        if (i === 0 && ch === "S" && !slots[0]) slots[0] = "S";
+        else if (i === 1 && (ch === "T" || ch === "R") && !slots[1]) slots[1] = ch;
+        else if (i === 2 && (ch === "A" || ch === "M") && !slots[2]) slots[2] = ch;
+        else if (i === 3 && (ch === "V" || ch === "G") && !slots[3]) slots[3] = ch;
+      }
     }
+    // 3) 火山/熔炉与雾沼/城塞的后段成对补齐
+    if (slots[3] === "V" && !slots[4]) slots[4] = "K";
+    if (slots[3] === "G" && !slots[4]) slots[4] = "W";
+    if (slots[4] === "K" && !slots[3]) slots[3] = "V";
+    if (slots[4] === "W" && !slots[3]) slots[3] = "G";
   }
 
   return slots;

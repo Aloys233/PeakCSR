@@ -702,7 +702,17 @@ namespace PeakCSR
                                 OppProgress = Float(item, "oppProgress", 0f),
                                 SettledAtMs = Long(item, "settledAt", 0)
                             };
-                            try { e.BiomeLabel = MapCatalogHelper.BiomeLabel(e.LevelIndex); } catch { }
+                            // 优先用云端保存的本局真实路线签名: 地图槽位会随轮换变化,
+                            // 用当前 LevelIndex 重算会把历史对局的群系算错
+                            string cloudBiome = Str(item, "biomeCode");
+                            if (!string.IsNullOrEmpty(cloudBiome))
+                            {
+                                e.BiomeLabel = cloudBiome;
+                            }
+                            else
+                            {
+                                try { e.BiomeLabel = MapCatalogHelper.BiomeLabel(e.LevelIndex); } catch { }
+                            }
                             list.Add(e);
                         }
                     }

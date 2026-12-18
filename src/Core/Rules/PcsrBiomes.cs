@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace PeakCSR
 {
@@ -84,6 +85,41 @@ namespace PeakCSR
             if (index < 0 || index >= All.Length) return DefaultHex;
             string hex = All[index].Hex;
             return string.IsNullOrEmpty(hex) ? DefaultHex : hex;
+        }
+
+        // 用本局真实赛段段名拼出 4 槽位路线签名 (空槽位用 X 占位)
+        // 火山/熔炉与雾沼/城塞共用同一槽位
+        public static string SignatureFromSegments(IList<BiomeSegment> segments)
+        {
+            if (segments == null || segments.Count == 0) return "";
+            List<string> keys = new List<string>(segments.Count);
+            for (int i = 0; i < segments.Count; i++) keys.Add(segments[i].Key);
+            return SignatureFromKeys(keys);
+        }
+
+        // 从段名列表推导 4 槽位路线签名 (空槽位用 X 占位)
+        public static string SignatureFromKeys(IList<string> keys)
+        {
+            if (keys == null || keys.Count == 0) return "";
+            char[] slots = new char[] { 'X', 'X', 'X', 'X' };
+            bool any = false;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string key = keys[i];
+                if (string.IsNullOrEmpty(key)) continue;
+                int idx = IndexOfEnglish(key);
+                if (idx < 0) continue;
+                char sig = All[idx].Sig;
+                int slot = -1;
+                if (sig == 'S') slot = 0;
+                else if (sig == 'T' || sig == 'R') slot = 1;
+                else if (sig == 'A' || sig == 'M') slot = 2;
+                else if (sig == 'V' || sig == 'G' || sig == 'K' || sig == 'W') slot = 3;
+                if (slot < 0) continue;
+                if (slots[slot] == 'X') slots[slot] = sig;
+                any = true;
+            }
+            return any ? new string(slots) : "";
         }
 
         // 群系名着色文本 (富文本)

@@ -999,6 +999,9 @@ func updatePlayerAffStats(slot *playerSlot, incoming *AffStatsPayload, stamina *
 				st.Aff = make(map[string]int, len(incoming.Aff))
 			}
 			for k, v := range incoming.Aff {
+				if k == "wt" {
+					continue
+				}
 				if v > st.Aff[k] {
 					st.Aff[k] = clampInt(v, 0, 99999)
 				}
@@ -1019,6 +1022,9 @@ func updatePlayerAffStats(slot *playerSlot, incoming *AffStatsPayload, stamina *
 		slot.lastAffSnapshot = make(map[string]int, len(curMap))
 	}
 	for k, cur := range curMap {
+		if k == "wt" {
+			continue
+		}
 		prev := slot.lastAffSnapshot[k]
 		if cur > prev {
 			if st.Aff == nil {

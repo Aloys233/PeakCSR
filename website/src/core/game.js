@@ -64,6 +64,13 @@ export const TRACKABLE_BIOMES = BIOMES.filter((biome) => biome.sig !== "P");
 
 export const SEED_TYPES = ["黄宝石", "蓝宝石", "红宝石", "绿宝石"];
 export const SEED_TYPE_HEX = ["#f2c14e", "#4ea8ff", "#ef4444", "#3fb56b"];
+// 对应雪碧图 (atlas.json) 中 4 种开局宝石护符的道具 key
+export const SEED_TYPE_ITEM_KEYS = [
+  "Amulet_InfiniteStamina", // 0: 黄宝石 (童军的野心)
+  "Amulet_Healing",         // 1: 蓝宝石 (童军的毅力)
+  "Amulet_SuperJump",       // 2: 红宝石 (童军的进取)
+  "Amulet_Clone"            // 3: 绿宝石 (童军的盛情)
+];
 
 export function seedTypeName(value) {
   const k = Number(value);
@@ -78,6 +85,11 @@ export function seedTypeStartName(value) {
 export function seedTypeHex(value) {
   const k = Number(value);
   return k >= 0 && k < SEED_TYPE_HEX.length ? SEED_TYPE_HEX[k] : "var(--text-tertiary)";
+}
+
+export function seedTypeItemKey(value) {
+  const k = Number(value);
+  return k >= 0 && k < SEED_TYPE_ITEM_KEYS.length ? SEED_TYPE_ITEM_KEYS[k] : "";
 }
 
 // 游戏内真实锚点链各段代价权值（段1..5：海岸 19% / 雨林或森蕈 19% / 雪山或方山 26% / 火山或雾沼 14% / 熔炉或城塞 21%）

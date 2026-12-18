@@ -22,6 +22,8 @@ export const AFFLICTION_DEFS = [
 ];
 
 const AFF_DEF_BY_KEY = new Map(AFFLICTION_DEFS.map((d) => [d.key, d]));
+// 负重 (wt) 仅展示在实时体力条中，不计入战报与实时观战的累计异常状态统计
+const EXCLUDED_AFF_STAT_KEYS = new Set(["wt"]);
 
 export const EXTRA_STAMINA_ICON = "./assets/status/Stamina.png";
 export const PETRIFY_STATUS_ICON = "./assets/status/Petrify.png";
@@ -41,7 +43,8 @@ export function hasAnyAffStats(stats) {
   if (!stats || typeof stats !== "object") return false;
   if (integer(stats.downs) > 0 || integer(stats.deaths) > 0) return true;
   if (stats.aff && typeof stats.aff === "object") {
-    for (const v of Object.values(stats.aff)) {
+    for (const [k, v] of Object.entries(stats.aff)) {
+      if (EXCLUDED_AFF_STAT_KEYS.has(String(k || "").toLowerCase())) continue;
       if (integer(v) > 0) return true;
     }
   }
@@ -58,7 +61,9 @@ export function renderAffStatsCard(playerName, stats, { roleTag = "", sideClass 
   const entries = [];
   if (valid && stats.aff && typeof stats.aff === "object") {
     for (const [k, rawVal] of Object.entries(stats.aff)) {
-      const def = AFF_DEF_BY_KEY.get(String(k || "").toLowerCase());
+      const key = String(k || "").toLowerCase();
+      if (EXCLUDED_AFF_STAT_KEYS.has(key)) continue;
+      const def = AFF_DEF_BY_KEY.get(key);
       const val = integer(rawVal);
       if (!def || val <= 0) continue;
       entries.push({ def, val });

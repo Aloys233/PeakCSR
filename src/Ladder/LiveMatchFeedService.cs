@@ -665,53 +665,153 @@ namespace PeakCSR
         // ===== 缓存反射读取 PEAK 原版角色体征与背包 (版本变更安全降级) =====
         private static class LocalCharacterReader
         {
-            private static bool _probed;
+            private const BindingFlags InstFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            private const BindingFlags StaticFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+            // 分项探测标记: 避免加载前某一帧对象为空时永久锁死整个进程
+            private static bool _dataProbed;
+            private static bool _affProbed;
+            private static bool _itemsProbed;
+            private static bool _charPlayerProbed;
+            private static bool _playerProbed;
+            private static bool _localPlayerStaticProbed;
 
             // CharacterData 字段
-            private static FieldInfo _fCurrentStamina;
-            private static FieldInfo _fExtraStamina;
-            private static FieldInfo _fPassedOut;
-            private static FieldInfo _fDead;
+            private static MemberInfo _mCurrentStamina;
+            private static MemberInfo _mExtraStamina;
+            private static MemberInfo _mPassedOut;
+            private static MemberInfo _mDead;
 
             // Character.refs -> afflictions / items
-            private static FieldInfo _fAfflictions;
-            private static FieldInfo _fCurrentStatuses;
+            private static MemberInfo _mAfflictions;
+            private static MemberInfo _mCurrentStatuses;
             private static Type _statusEnumType;
             private static string[] _statusEnumNames;
 
-            // Character.player -> itemSlots / backpackSlot / tempFullSlot (槽位外额外手持)
-            private static FieldInfo _fPlayer;
-            private static FieldInfo _fItemSlots;
-            private static FieldInfo _fBackpackSlot;
-            private static FieldInfo _fTempFullSlot;
-            private static FieldInfo _fSelectedSlot;
+            // Character.player / Player.localPlayer -> itemSlots / backpackSlot / tempFullSlot
+            private static MemberInfo _mPlayer;
+            private static MemberInfo _mLocalPlayerStatic;
+            private static MemberInfo _mItemSlots;
+            private static MemberInfo _mBackpackSlot;
+            private static MemberInfo _mTempFullSlot;
+            private static MemberInfo _mSelectedSlot;
+
+            private static bool IsUnityNull(object obj)
+            {
+                if (obj == null) return true;
+                UnityEngine.Object uo = obj as UnityEngine.Object;
+                if (obj is UnityEngine.Object) return uo == null;
+                return false;
+            }
+
+            private static MemberInfo FindMember(Type type, string name, BindingFlags flags = InstFlags)
+            {
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    FieldInfo f = t.GetField(name, flags);
+                    if (f != null) return f;
+                    PropertyInfo p = t.GetProperty(name, flags);
+                    if (p != null && p.GetIndexParameters().Length == 0) return p;
+                }
+                return null;
+            }
+
+            private static object ReadMember(object target, MemberInfo member)
+            {
+                if (member == null) return null;
+                FieldInfo f = member as FieldInfo;
+                if (f != null) return f.GetValue(target);
+                PropertyInfo p = member as PropertyInfo;
+                if (p != null) return p.GetValue(target, null);
+                return null;
+            }
+
+            private static object ReadMemberByName(object target, string name)
+            {
+                if (IsUnityNull(target)) return null;
+                MemberInfo m = FindMember(target.GetType(), name);
+                return ReadMember(target, m);
+            }
+
+            private static bool TryInvokeIsEmpty(object slotObj, out bool isEmpty)
+            {
+                isEmpty = false;
+                if (slotObj == null) return false;
+                try
+                {
+                    for (Type t = slotObj.GetType(); t != null; t = t.BaseType)
+                    {
+                        MethodInfo mi = t.GetMethod("IsEmpty", InstFlags, null, Type.EmptyTypes, null);
+                        if (mi != null && mi.ReturnType == typeof(bool))
+                        {
+                            isEmpty = Convert.ToBoolean(mi.Invoke(slotObj, null));
+                            return true;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                return false;
+            }
+
+            private static object ResolvePlayerObject(Character c)
+            {
+                try
+                {
+                    if (c != null)
+                    {
+                        if (!_charPlayerProbed)
+                        {
+                            _charPlayerProbed = true;
+                            _mPlayer = FindMember(c.GetType(), "player");
+                        }
+                        object pl = ReadMember(c, _mPlayer);
+                        if (!IsUnityNull(pl)) return pl;
+                    }
+
+                    if (!_localPlayerStaticProbed)
+                    {
+                        _localPlayerStaticProbed = true;
+                        _mLocalPlayerStatic = FindMember(typeof(Player), "localPlayer", StaticFlags);
+                    }
+                    object localPl = ReadMember(null, _mLocalPlayerStatic);
+                    if (!IsUnityNull(localPl)) return localPl;
+                }
+                catch
+                {
+                }
+                return null;
+            }
 
             private static void EnsureProbed(Character c)
             {
-                if (_probed || c == null) return;
-                _probed = true;
+                if (c == null) return;
                 try
                 {
-                    BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-                    if (c.data != null)
+                    if (!_dataProbed && c.data != null)
                     {
+                        _dataProbed = true;
                         Type dt = c.data.GetType();
-                        _fCurrentStamina = dt.GetField("currentStamina", flags);
-                        _fExtraStamina = dt.GetField("extraStamina", flags);
-                        _fPassedOut = dt.GetField("passedOut", flags);
-                        _fDead = dt.GetField("dead", flags);
+                        _mCurrentStamina = FindMember(dt, "currentStamina");
+                        _mExtraStamina = FindMember(dt, "extraStamina");
+                        _mPassedOut = FindMember(dt, "passedOut");
+                        _mDead = FindMember(dt, "dead");
                     }
                     if (c.refs != null)
                     {
-                        Type rt = c.refs.GetType();
-                        _fAfflictions = rt.GetField("afflictions", flags);
-                        if (_fAfflictions != null)
+                        if (!_affProbed)
                         {
-                            object aff = _fAfflictions.GetValue(c.refs);
-                            if (aff != null)
+                            if (_mAfflictions == null)
                             {
+                                _mAfflictions = FindMember(c.refs.GetType(), "afflictions");
+                            }
+                            object aff = ReadMember(c.refs, _mAfflictions);
+                            if (!IsUnityNull(aff))
+                            {
+                                _affProbed = true;
                                 Type at = aff.GetType();
-                                _fCurrentStatuses = at.GetField("currentStatuses", flags);
+                                _mCurrentStatuses = FindMember(at, "currentStatuses");
                                 _statusEnumType = at.GetNestedType("STATUSTYPE", BindingFlags.Public | BindingFlags.NonPublic);
                                 if (_statusEnumType != null && _statusEnumType.IsEnum)
                                 {
@@ -719,22 +819,27 @@ namespace PeakCSR
                                 }
                             }
                         }
-                        if (c.refs.items != null)
+                        if (!_itemsProbed && c.refs.items != null)
                         {
-                            _fSelectedSlot = c.refs.items.GetType().GetField("currentSelectedSlot", flags);
+                            _itemsProbed = true;
+                            _mSelectedSlot = FindMember(c.refs.items.GetType(), "currentSelectedSlot");
                         }
                     }
 
-                    _fPlayer = c.GetType().GetField("player", flags);
-                    if (_fPlayer != null)
+                    if (!_playerProbed)
                     {
-                        object pl = _fPlayer.GetValue(c);
-                        if (pl != null)
+                        object pl = ResolvePlayerObject(c);
+                        if (!IsUnityNull(pl))
                         {
+                            _playerProbed = true;
                             Type pt = pl.GetType();
-                            _fItemSlots = pt.GetField("itemSlots", flags);
-                            _fBackpackSlot = pt.GetField("backpackSlot", flags);
-                            _fTempFullSlot = pt.GetField("tempFullSlot", flags);
+                            _mItemSlots = FindMember(pt, "itemSlots");
+                            _mBackpackSlot = FindMember(pt, "backpackSlot");
+                            _mTempFullSlot = FindMember(pt, "tempFullSlot");
+                            if (_mItemSlots == null && DiagOnce.First("live.inv.probe_missing"))
+                            {
+                                PcsrLog.LogWarning("[PeakCSR] 实时物品栏探测未找到 itemSlots (Player=" + pt.FullName + ")。");
+                            }
                         }
                     }
                 }
@@ -749,8 +854,8 @@ namespace PeakCSR
                 {
                     EnsureProbed(c);
                     if (c == null || c.data == null) return false;
-                    if (_fDead != null && Convert.ToBoolean(_fDead.GetValue(c.data))) return true;
-                    if (_fPassedOut != null && Convert.ToBoolean(_fPassedOut.GetValue(c.data))) return true;
+                    if (_mDead != null && Convert.ToBoolean(ReadMember(c.data, _mDead))) return true;
+                    if (_mPassedOut != null && Convert.ToBoolean(ReadMember(c.data, _mPassedOut))) return true;
                 }
                 catch
                 {
@@ -764,8 +869,8 @@ namespace PeakCSR
                 {
                     EnsureProbed(c);
                     if (c == null || c.data == null) return false;
-                    if (_fDead != null && Convert.ToBoolean(_fDead.GetValue(c.data))) return false;
-                    return _fPassedOut != null && Convert.ToBoolean(_fPassedOut.GetValue(c.data));
+                    if (_mDead != null && Convert.ToBoolean(ReadMember(c.data, _mDead))) return false;
+                    return _mPassedOut != null && Convert.ToBoolean(ReadMember(c.data, _mPassedOut));
                 }
                 catch
                 {
@@ -778,9 +883,9 @@ namespace PeakCSR
                 try
                 {
                     EnsureProbed(c);
-                    if (c == null || c.refs == null || _fAfflictions == null || _fCurrentStatuses == null) return null;
-                    object aff = _fAfflictions.GetValue(c.refs);
-                    float[] statuses = aff != null ? _fCurrentStatuses.GetValue(aff) as float[] : null;
+                    if (c == null || c.refs == null || _mAfflictions == null || _mCurrentStatuses == null) return null;
+                    object aff = ReadMember(c.refs, _mAfflictions);
+                    float[] statuses = !IsUnityNull(aff) ? ReadMember(aff, _mCurrentStatuses) as float[] : null;
                     if (statuses == null || statuses.Length == 0) return null;
                     Dictionary<string, float> res = new Dictionary<string, float>(StringComparer.Ordinal);
                     for (int i = 0; i < statuses.Length; i++)
@@ -811,13 +916,13 @@ namespace PeakCSR
 
                     int mainPct = 100;
                     int extraPct = 0;
-                    if (_fCurrentStamina != null)
+                    if (_mCurrentStamina != null)
                     {
-                        mainPct = Mathf.RoundToInt(Mathf.Clamp01(Convert.ToSingle(_fCurrentStamina.GetValue(c.data))) * 100f);
+                        mainPct = Mathf.RoundToInt(Mathf.Clamp01(Convert.ToSingle(ReadMember(c.data, _mCurrentStamina))) * 100f);
                     }
-                    if (_fExtraStamina != null)
+                    if (_mExtraStamina != null)
                     {
-                        extraPct = Mathf.RoundToInt(Mathf.Clamp(Convert.ToSingle(_fExtraStamina.GetValue(c.data)), 0f, 1f) * 100f);
+                        extraPct = Mathf.RoundToInt(Mathf.Clamp(Convert.ToSingle(ReadMember(c.data, _mExtraStamina)), 0f, 1f) * 100f);
                     }
 
                     JObject affObj = null;
@@ -825,10 +930,10 @@ namespace PeakCSR
                     // 体力每 5% 量化进事件指纹，避免微小抖动导致高频重推
                     sigBuilder.Append(mainPct / 5).Append(':').Append(extraPct / 5);
 
-                    if (c.refs != null && _fAfflictions != null && _fCurrentStatuses != null)
+                    if (c.refs != null && _mAfflictions != null && _mCurrentStatuses != null)
                     {
-                        object aff = _fAfflictions.GetValue(c.refs);
-                        float[] statuses = aff != null ? _fCurrentStatuses.GetValue(aff) as float[] : null;
+                        object aff = ReadMember(c.refs, _mAfflictions);
+                        float[] statuses = !IsUnityNull(aff) ? ReadMember(aff, _mCurrentStatuses) as float[] : null;
                         if (statuses != null && statuses.Length > 0)
                         {
                             for (int i = 0; i < statuses.Length; i++)
@@ -918,23 +1023,26 @@ namespace PeakCSR
                     JObject heldJson = null;
                     bool hasBag = false;
 
-                    object playerObj = _fPlayer != null ? _fPlayer.GetValue(c) : null;
-                    if (playerObj != null && _fItemSlots != null)
+                    object playerObj = ResolvePlayerObject(c);
+                    if (!IsUnityNull(playerObj))
                     {
-                        Array slots = _fItemSlots.GetValue(playerObj) as Array;
-                        if (slots != null)
+                        if (_mItemSlots != null)
                         {
-                            int n = Math.Min(slots.Length, 4);
-                            for (int i = 0; i < n; i++)
+                            Array slots = ReadMember(playerObj, _mItemSlots) as Array;
+                            if (slots != null)
                             {
-                                JObject itemJson = ReadSlotObject(slots.GetValue(i), sigBuilder);
-                                slotsArr.Add(itemJson != null ? (JToken)itemJson : JValue.CreateNull());
+                                int n = Math.Min(slots.Length, 4);
+                                for (int i = 0; i < n; i++)
+                                {
+                                    JObject itemJson = ReadSlotObject(slots.GetValue(i), sigBuilder);
+                                    slotsArr.Add(itemJson != null ? (JToken)itemJson : JValue.CreateNull());
+                                }
                             }
                         }
 
-                        if (_fTempFullSlot != null)
+                        if (_mTempFullSlot != null)
                         {
-                            object tempSlot = _fTempFullSlot.GetValue(playerObj);
+                            object tempSlot = ReadMember(playerObj, _mTempFullSlot);
                             if (tempSlot != null)
                             {
                                 sigBuilder.Append("|H");
@@ -942,9 +1050,9 @@ namespace PeakCSR
                             }
                         }
 
-                        if (_fBackpackSlot != null)
+                        if (_mBackpackSlot != null)
                         {
-                            object bpSlot = _fBackpackSlot.GetValue(playerObj);
+                            object bpSlot = ReadMember(playerObj, _mBackpackSlot);
                             if (bpSlot != null)
                             {
                                 hasBag = ReadBackpackSlots(bpSlot, out bagArr, sigBuilder);
@@ -994,14 +1102,14 @@ namespace PeakCSR
             {
                 try
                 {
-                    if (c.refs == null || c.refs.items == null || _fSelectedSlot == null) return -1;
-                    object opt = _fSelectedSlot.GetValue(c.refs.items);
+                    if (c.refs == null || c.refs.items == null || _mSelectedSlot == null) return -1;
+                    object opt = ReadMember(c.refs.items, _mSelectedSlot);
                     if (opt == null) return -1;
                     Type ot = opt.GetType();
-                    PropertyInfo isSomeProp = ot.GetProperty("IsSome");
-                    if (isSomeProp != null && !Convert.ToBoolean(isSomeProp.GetValue(opt, null))) return -1;
-                    PropertyInfo valProp = ot.GetProperty("Value");
-                    if (valProp != null) return Convert.ToInt32(valProp.GetValue(opt, null));
+                    MemberInfo isSomeMem = FindMember(ot, "IsSome");
+                    if (isSomeMem != null && !Convert.ToBoolean(ReadMember(opt, isSomeMem))) return -1;
+                    MemberInfo valMem = FindMember(ot, "Value");
+                    if (valMem != null) return Convert.ToInt32(ReadMember(opt, valMem));
                 }
                 catch
                 {
@@ -1014,13 +1122,16 @@ namespace PeakCSR
                 if (slotObj == null) { sig.Append("|_"); return null; }
                 try
                 {
-                    BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-                    Type st = slotObj.GetType();
+                    bool empty;
+                    if (TryInvokeIsEmpty(slotObj, out empty) && empty)
+                    {
+                        sig.Append("|_");
+                        return null;
+                    }
 
-                    // 优先读 prefab (Item) 与 data (ItemInstanceData)
-                    FieldInfo fPrefab = st.GetField("prefab", flags);
-                    object prefabObj = fPrefab != null ? fPrefab.GetValue(slotObj) : null;
-                    if (prefabObj == null)
+                    // 优先沿继承链读 prefab (Item) 与 data (ItemInstanceData)
+                    object prefabObj = ReadMemberByName(slotObj, "prefab");
+                    if (IsUnityNull(prefabObj))
                     {
                         sig.Append("|_");
                         return null;
@@ -1031,13 +1142,12 @@ namespace PeakCSR
                     if (string.IsNullOrEmpty(key)) { sig.Append("|_"); return null; }
 
                     int itemId = ExtractItemId(prefabObj);
-                    FieldInfo fData = st.GetField("data", flags);
-                    object instData = fData != null ? fData.GetValue(slotObj) : (item != null ? item.data : null);
+                    object instData = ReadMemberByName(slotObj, "data") ?? (item != null ? item.data : null);
                     int uses = ExtractItemUses(instData);
 
                     sig.Append('|').Append(key).Append(':').Append(uses);
                     JObject obj = new JObject { ["k"] = key };
-                    if (itemId > 0) obj["id"] = itemId;
+                    if (itemId >= 0) obj["id"] = itemId;
                     if (uses > 0) obj["u"] = uses;
                     return obj;
                 }
@@ -1053,36 +1163,34 @@ namespace PeakCSR
                 bagArr = null;
                 try
                 {
-                    BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-                    Type bt = bpSlot.GetType();
-
-                    // 检查是否背着背包 (hasBackpack 或 prefab != null)
+                    // 检查是否背着背包: 优先采信权威状态 (hasBackpack / IsEmpty()), 仅在两者均不可用时才回退检查 prefab
                     bool hasBag = false;
-                    PropertyInfo pHas = bt.GetProperty("hasBackpack", flags);
-                    if (pHas != null)
+                    object rawHas = ReadMemberByName(bpSlot, "hasBackpack");
+                    if (rawHas != null)
                     {
-                        hasBag = Convert.ToBoolean(pHas.GetValue(bpSlot, null));
+                        hasBag = Convert.ToBoolean(rawHas);
                     }
                     else
                     {
-                        FieldInfo fHas = bt.GetField("hasBackpack", flags);
-                        if (fHas != null) hasBag = Convert.ToBoolean(fHas.GetValue(bpSlot));
-                    }
-                    if (!hasBag)
-                    {
-                        FieldInfo fPrefab = bt.GetField("prefab", flags);
-                        if (fPrefab != null && fPrefab.GetValue(bpSlot) != null) hasBag = true;
+                        bool empty;
+                        if (TryInvokeIsEmpty(bpSlot, out empty))
+                        {
+                            hasBag = !empty;
+                        }
+                        else
+                        {
+                            object prefabObj = ReadMemberByName(bpSlot, "prefab");
+                            hasBag = !IsUnityNull(prefabObj);
+                        }
                     }
                     if (!hasBag) return false;
 
                     sig.Append("|B");
-                    FieldInfo fData = bt.GetField("data", flags);
-                    object instData = fData != null ? fData.GetValue(bpSlot) : null;
+                    object instData = ReadMemberByName(bpSlot, "data");
                     object bpData = ExtractBackpackData(instData);
                     if (bpData == null) return true;
 
-                    FieldInfo fSlots = bpData.GetType().GetField("itemSlots", flags);
-                    Array innerSlots = fSlots != null ? fSlots.GetValue(bpData) as Array : null;
+                    Array innerSlots = ReadMemberByName(bpData, "itemSlots") as Array;
                     if (innerSlots == null) return true;
 
                     bagArr = new JArray();
@@ -1105,13 +1213,14 @@ namespace PeakCSR
                 if (instData == null) return null;
                 try
                 {
-                    FieldInfo fDict = instData.GetType().GetField("data",
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                    IDictionary dict = fDict != null ? fDict.GetValue(instData) as IDictionary : null;
+                    IDictionary dict = ReadMemberByName(instData, "data") as IDictionary;
                     if (dict == null) return null;
                     foreach (DictionaryEntry kv in dict)
                     {
-                        if (kv.Value != null && kv.Value.GetType().Name.IndexOf("Backpack", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (kv.Value == null) continue;
+                        Type vt = kv.Value.GetType();
+                        if (vt.Name.IndexOf("Backpack", StringComparison.OrdinalIgnoreCase) >= 0
+                            || FindMember(vt, "itemSlots") != null)
                         {
                             return kv.Value;
                         }
@@ -1132,7 +1241,7 @@ namespace PeakCSR
                 int uses = ExtractItemUses(item.data);
                 sig.Append('|').Append(key).Append(':').Append(uses);
                 JObject obj = new JObject { ["k"] = key };
-                if (id > 0) obj["id"] = id;
+                if (id >= 0) obj["id"] = id;
                 if (uses > 0) obj["u"] = uses;
                 return obj;
             }
@@ -1163,14 +1272,13 @@ namespace PeakCSR
             {
                 try
                 {
-                    FieldInfo f = itemObj.GetType().GetField("itemID",
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                    if (f != null) return Convert.ToInt32(f.GetValue(itemObj));
+                    object raw = ReadMemberByName(itemObj, "itemID");
+                    if (raw != null) return Convert.ToInt32(raw);
                 }
                 catch
                 {
                 }
-                return 0;
+                return -1;
             }
 
             private static int ExtractItemUses(object instData)

@@ -12,7 +12,7 @@ namespace PeakCSR
     }
 
     // 本局异常状态累计采集器:
-    //   - 对 15 种原版异常 (0..1f 浮点值) 按正增量累计 (恢复/治好不扣减), 输出放大 100 倍整数 (1 满管 = 100)
+    //   - 对原版异常 (0..1f 浮点值，不含负重 wt) 按正增量累计 (恢复/治好不扣减), 输出放大 100 倍整数 (1 满管 = 100)
     //   - 统计昏迷 (passedOut 从 false->true 边沿跳变) 与死亡次数
     //   - 不含地图/种子信息, 严守盲打防剧透红线
     public sealed class AfflictionStatsTracker
@@ -20,6 +20,11 @@ namespace PeakCSR
         private const int MaxAffValue = 99999;
         private const int MaxCount = 999;
         private const float MinDelta = 0.0005f;
+
+        private static bool IsExcludedKey(string key)
+        {
+            return string.IsNullOrEmpty(key) || string.Equals(key, "wt", StringComparison.OrdinalIgnoreCase);
+        }
 
         private readonly Dictionary<string, float> _selfPrev = new Dictionary<string, float>(StringComparer.Ordinal);
         private readonly Dictionary<string, float> _selfTotal = new Dictionary<string, float>(StringComparer.Ordinal);
@@ -62,6 +67,7 @@ namespace PeakCSR
                 _selfHasBaseline = true;
                 foreach (KeyValuePair<string, float> kv in currentMap)
                 {
+                    if (IsExcludedKey(kv.Key)) continue;
                     float v = Clamp01(kv.Value);
                     _selfPrev[kv.Key] = v;
                     if (v > MinDelta)
@@ -75,6 +81,7 @@ namespace PeakCSR
             // 先对当前存在的键计算正增量
             foreach (KeyValuePair<string, float> kv in currentMap)
             {
+                if (IsExcludedKey(kv.Key)) continue;
                 float cur = Clamp01(kv.Value);
                 float prev;
                 _selfPrev.TryGetValue(kv.Key, out prev);

@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+func intPtr(v int) *int { return &v }
+
 func makeSignedPush(room, sid, opp, phase string, prog float64, now time.Time) PushPayload {
 	ts := now.UnixMilli()
 	p := PushPayload{
@@ -35,12 +37,12 @@ func makeSignedPush(room, sid, opp, phase string, prog float64, now time.Time) P
 			Selected: 0,
 			HasBag:   true,
 			Slots: []*ItemSlot{
-				{ID: 12, Key: "RopeShooter", Uses: 2},
-				{ID: 45, Key: "Lollipop"},
+				{ID: intPtr(12), Key: "RopeShooter", Uses: 2},
+				{ID: intPtr(45), Key: "Lollipop"},
 				nil,
 			},
 			Bag: []*ItemSlot{
-				{ID: 7, Key: "Bandages"},
+				{ID: intPtr(7), Key: "Bandages"},
 			},
 		},
 		Splits: []SplitPoint{
@@ -351,6 +353,29 @@ func TestLiveClimbCurveEndpointAndDecimation(t *testing.T) {
 	affA := snap.Matches[0].Players[0].AffStats
 	if affA.Downs != 1 || affA.Deaths != 1 || affA.Aff["pet"] != 40 {
 		t.Fatalf("unexpected fallback affStats: %+v", affA)
+	}
+	if _, hasWt := affA.Aff["wt"]; hasWt {
+		t.Fatalf("expected weight (wt) excluded from affStats, got %+v", affA.Aff)
+	}
+	if sanitized := sanitizeAffStats(&AffStatsPayload{Downs: 1, Aff: map[string]int{"wt": 147, "hot": 170}}); sanitized == nil || sanitized.Aff["hot"] != 170 || sanitized.Aff["wt"] != 0 {
+		t.Fatalf("expected sanitizeAffStats to strip wt and keep hot, got %+v", sanitized)
+	}
+	// 验证显式 item ID 0 在清洗、深拷贝与 JSON 序列化中完整保留，而缺失 ID 仍省略
+	zeroSlot := sanitizeItemSlot(&ItemSlot{ID: intPtr(0), Key: "Airplane Food", Uses: 1})
+	absentSlot := sanitizeItemSlot(&ItemSlot{Key: "RopeShooter"})
+	if zeroSlot == nil || zeroSlot.ID == nil || *zeroSlot.ID != 0 {
+		t.Fatalf("expected explicit zero ID preserved, got %+v", zeroSlot)
+	}
+	if absentSlot == nil || absentSlot.ID != nil {
+		t.Fatalf("expected absent ID to stay nil, got %+v", absentSlot)
+	}
+	zeroBytes, err := json.Marshal(cloneItemSlot(zeroSlot))
+	if err != nil || !strings.Contains(string(zeroBytes), `"id":0`) {
+		t.Fatalf("expected serialized JSON to preserve id:0, got %s (err=%v)", string(zeroBytes), err)
+	}
+	absentBytes, err := json.Marshal(cloneItemSlot(absentSlot))
+	if err != nil || strings.Contains(string(absentBytes), `"id"`) {
+		t.Fatalf("expected serialized JSON to omit absent id, got %s (err=%v)", string(absentBytes), err)
 	}
 
 	// 非法 ID 返回 400

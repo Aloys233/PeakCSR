@@ -183,12 +183,14 @@ export function createLiveMatchStream({ onStateChange } = {}) {
         acc.deaths = Math.max(acc.deaths, Number(pl.affStats.deaths) || 0);
         if (pl.affStats.aff && typeof pl.affStats.aff === "object") {
           for (const [k, v] of Object.entries(pl.affStats.aff)) {
+            if (String(k || "").toLowerCase() === "wt") continue;
             const num = Math.round(Number(v) || 0);
             if (num > (acc.aff[k] || 0)) acc.aff[k] = num;
           }
         }
       } else {
         for (const [k, v] of Object.entries(curStAff)) {
+          if (String(k || "").toLowerCase() === "wt") continue;
           const curVal = Math.round(Number(v) || 0);
           const prevVal = Number(prev.lastAff[k]) || 0;
           if (curVal > prevVal) {

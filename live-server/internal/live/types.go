@@ -104,7 +104,7 @@ type AffStatsPayload struct {
 }
 
 type ItemSlot struct {
-	ID   int    `json:"id,omitempty"`
+	ID   *int   `json:"id,omitempty"`
 	Key  string `json:"k"`
 	Uses int    `json:"u,omitempty"`
 }
@@ -381,6 +381,9 @@ func sanitizeAffStats(st *AffStatsPayload) *AffStatsPayload {
 		clean := make(map[string]int, len(st.Aff))
 		for k, v := range st.Aff {
 			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "wt" {
+				continue
+			}
 			if _, ok := allowedStatusKeys[key]; !ok {
 				continue
 			}
@@ -450,9 +453,10 @@ func sanitizeItemSlot(slot *ItemSlot) *ItemSlot {
 	if key == "" || !itemKeyPattern.MatchString(key) {
 		return nil
 	}
-	id := slot.ID
-	if id < 0 || id > 65535 {
-		id = 0
+	var id *int
+	if slot.ID != nil && *slot.ID >= 0 && *slot.ID <= 65535 {
+		v := *slot.ID
+		id = &v
 	}
 	uses := slot.Uses
 	if uses < 0 || uses > 999 {
@@ -510,31 +514,36 @@ func cloneStamina(s *StaminaPayload) *StaminaPayload {
 	return cp
 }
 
+func cloneItemSlot(slot *ItemSlot) *ItemSlot {
+	if slot == nil {
+		return nil
+	}
+	cp := *slot
+	if slot.ID != nil {
+		v := *slot.ID
+		cp.ID = &v
+	}
+	return &cp
+}
+
 func cloneInv(inv *InvPayload) *InvPayload {
 	if inv == nil {
 		return nil
 	}
 	cp := &InvPayload{Selected: inv.Selected, HasBag: inv.HasBag}
 	if inv.Held != nil {
-		v := *inv.Held
-		cp.Held = &v
+		cp.Held = cloneItemSlot(inv.Held)
 	}
 	if len(inv.Slots) > 0 {
 		cp.Slots = make([]*ItemSlot, len(inv.Slots))
 		for i, sl := range inv.Slots {
-			if sl != nil {
-				v := *sl
-				cp.Slots[i] = &v
-			}
+			cp.Slots[i] = cloneItemSlot(sl)
 		}
 	}
 	if len(inv.Bag) > 0 {
 		cp.Bag = make([]*ItemSlot, len(inv.Bag))
 		for i, sl := range inv.Bag {
-			if sl != nil {
-				v := *sl
-				cp.Bag[i] = &v
-			}
+			cp.Bag[i] = cloneItemSlot(sl)
 		}
 	}
 	return cp

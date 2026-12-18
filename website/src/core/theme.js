@@ -1,4 +1,5 @@
 const STORAGE_KEY = "pcsr-theme";
+const DEFAULT_THEME = "dark";
 const THEME_COLORS = {
   dark: "#040817",
   light: "#f2f5fa"
@@ -21,14 +22,10 @@ function writeStoredTheme(theme) {
   }
 }
 
-function systemTheme() {
-  return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-}
-
 export function currentTheme() {
   const active = document.documentElement.dataset.theme;
   if (active === "light" || active === "dark") return active;
-  return readStoredTheme() || systemTheme();
+  return readStoredTheme() || DEFAULT_THEME;
 }
 
 function syncButton(button, theme) {
@@ -61,14 +58,4 @@ export function mountThemeToggle(button) {
     const next = currentTheme() === "light" ? "dark" : "light";
     applyTheme(next, { persist: true, button });
   });
-
-  if (window.matchMedia) {
-    const media = window.matchMedia("(prefers-color-scheme: light)");
-    const onSystemChange = (event) => {
-      if (readStoredTheme()) return;
-      applyTheme(event.matches ? "light" : "dark", { persist: false, button });
-    };
-    if (typeof media.addEventListener === "function") media.addEventListener("change", onSystemChange);
-    else if (typeof media.addListener === "function") media.addListener(onSystemChange);
-  }
 }

@@ -11,6 +11,7 @@
 import { jsonResp, preflightResponse, readJsonBody, clientIp, rateSubject, HttpError } from "./lib/http.js";
 import { enforceRateLimit, enforceReadRateLimit } from "./lib/ratelimit.js";
 import { serveWithEdgeCache } from "./lib/cache.js";
+import { ensureSchema } from "./db/migrate.js";
 import { handleLeaderboard } from "./handlers/leaderboard.js";
 import { handleProfile, handleProfileUpdate } from "./handlers/profile.js";
 import { handleHistory } from "./handlers/history.js";
@@ -70,7 +71,9 @@ export default {
             ctx,
             EDGE_TTL.leaderboard,
             function () {
-              return handleLeaderboard(url, env);
+              return withDb(env, function () {
+                return handleLeaderboard(url, env);
+              });
             },
             ["limit", "offset"],
           );
@@ -83,7 +86,9 @@ export default {
             ctx,
             EDGE_TTL.recent,
             function () {
-              return handleRecentMatches(url, env);
+              return withDb(env, function () {
+                return handleRecentMatches(url, env);
+              });
             },
             ["limit"],
           );
@@ -96,7 +101,9 @@ export default {
             ctx,
             EDGE_TTL.stats,
             function () {
-              return handleStats(env);
+              return withDb(env, function () {
+                return handleStats(env);
+              });
             },
             [],
           );
@@ -132,19 +139,25 @@ export default {
       // 搜索查询串无限, 不进边缘缓存以防缓存键膨胀
       if (url.pathname === "/api/search" && request.method === "GET") {
         return await limited(env, request, "read", function () {
-          return handleSearch(url, env);
+          return withDb(env, function () {
+            return handleSearch(url, env);
+          });
         });
       }
       // profile / history / reportdetail / pbs 都带 steamId, 走主体桶把单人连点隔离出去
       // profile / history / pbs 刻意不走边缘缓存, 确保结算/改档/PB 上传后立即可见
       if (url.pathname === "/api/profile" && request.method === "GET") {
         return await limitedRead(env, request, url.pathname, function () {
-          return handleProfile(url, env);
+          return withDb(env, function () {
+            return handleProfile(url, env);
+          });
         });
       }
       if (url.pathname === "/api/history" && request.method === "GET") {
         return await limitedRead(env, request, url.pathname, function () {
-          return handleHistory(url, env);
+          return withDb(env, function () {
+            return handleHistory(url, env);
+          });
         });
       }
       if (url.pathname === "/api/reportdetail" && request.method === "GET") {
@@ -154,7 +167,9 @@ export default {
             ctx,
             EDGE_TTL.reportdetail,
             function () {
-              return handleReportDetail(url, env);
+              return withDb(env, function () {
+                return handleReportDetail(url, env);
+              });
             },
             ["matchKey", "steamId"],
           );
@@ -167,7 +182,9 @@ export default {
             ctx,
             EDGE_TTL.pbsboard,
             function () {
-              return handlePbBoard(url, env);
+              return withDb(env, function () {
+                return handlePbBoard(url, env);
+              });
             },
             ["kind", "subKey", "playstyle", "view", "limit", "offset"],
           );
@@ -175,7 +192,9 @@ export default {
       }
       if (url.pathname === "/api/pbs" && request.method === "GET") {
         return await limitedRead(env, request, url.pathname, function () {
-          return handlePbsGet(url, env);
+          return withDb(env, function () {
+            return handlePbsGet(url, env);
+          });
         });
       }
       // 在线状态: 心跳节奏很密但响应很小, 边缘缓存只给 summary 十几秒
@@ -186,7 +205,9 @@ export default {
             ctx,
             10,
             function () {
-              return handlePresenceSummary(env);
+              return withDb(env, function () {
+                return handlePresenceSummary(env);
+              });
             },
             [],
           );
@@ -199,7 +220,9 @@ export default {
             ctx,
             60,
             function () {
-              return handlePresenceTrend(url, env);
+              return withDb(env, function () {
+                return handlePresenceTrend(url, env);
+              });
             },
             ["hours"],
           );
@@ -210,31 +233,41 @@ export default {
       if (url.pathname === "/api/profile" && request.method === "POST") {
         return await limited(env, request, "profile", async function () {
           const body = await readJsonBody(request, BODY_LIMIT.profile);
-          return await handleProfileUpdate(body, env);
+          return await withDb(env, function () {
+            return handleProfileUpdate(body, env);
+          });
         });
       }
       if (url.pathname === "/api/pbs" && request.method === "POST") {
         return await limited(env, request, "pbs", async function () {
           const body = await readJsonBody(request, BODY_LIMIT.pbs);
-          return await handlePbsPost(body, env);
+          return await withDb(env, function () {
+            return handlePbsPost(body, env);
+          });
         });
       }
       if (url.pathname === "/api/report" && request.method === "POST") {
         return await limited(env, request, "report", async function () {
           const body = await readJsonBody(request, BODY_LIMIT.report);
-          return await handleMatchReport(body, env);
+          return await withDb(env, function () {
+            return handleMatchReport(body, env);
+          });
         });
       }
       if (url.pathname === "/api/admin" && request.method === "POST") {
         return await limited(env, request, "admin", async function () {
           const body = await readJsonBody(request, BODY_LIMIT.admin);
-          return await handleAdmin(request, body, env);
+          return await withDb(env, function () {
+            return handleAdmin(request, body, env);
+          });
         });
       }
       if (url.pathname === "/api/presence" && request.method === "POST") {
         return await limited(env, request, "presence", async function () {
           const body = await readJsonBody(request, BODY_LIMIT.presence);
-          return await handlePresencePost(body, env);
+          return await withDb(env, function () {
+            return handlePresencePost(body, env);
+          });
         });
       }
 
@@ -253,12 +286,19 @@ export default {
   // Cron Trigger: 每 5 分钟落一个在线趋势桶
   async scheduled(event, env, ctx) {
     try {
+      await ensureSchema(env.DB);
       await handlePresenceScheduled(env);
     } catch (err) {
       console.error("[presence] 快照写入失败: " + (err && err.stack ? err.stack : err));
     }
   },
 };
+
+// D1 表结构闸门: 仅在真正需要访问 D1 且当前 isolate 尚未自检时执行自动迁移
+async function withDb(env, fn) {
+  await ensureSchema(env.DB);
+  return await fn();
+}
 
 // 限流闸门: 超限时直接回 429, 不进入 handler, 也就不会碰 D1
 // 因为闸门在 handler 之前, 读端点被刷同样不会产生任何 D1 读取

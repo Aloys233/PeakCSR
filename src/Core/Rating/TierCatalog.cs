@@ -27,27 +27,78 @@ namespace PeakCSR
         }
 
         // 从高到低排列, GetDef 取第一个 elo >= Floor 的项
+        // 段位色卡唯一事实源 (DarkHex = 色卡原值; 网站 tokens.css 与此逐项对齐)
         private static readonly TierDef[] Table = new TierDef[]
         {
             new TierDef { Floor = 2000, Div2Floor = 2000, Div3Floor = 2000, NoDivision = true, ProgFloor = 2000, ProgCeil = 2200,
                 NameKey = "tier.sherpa", ShortKey = "tier.short.sherpa", VanillaKey = "SHERPA",
-                DarkHex = "9A30C7", LightHex = "6A1B8F" },   // 夏尔巴: 下界合金紫罗兰
+                DarkHex = "9A30C7", LightHex = "" },   // 夏尔巴: 下界合金紫罗兰
             new TierDef { Floor = 1500, Div2Floor = 1650, Div3Floor = 1800, ProgFloor = 1500, ProgCeil = 2000,
                 NameKey = "tier.alpinist", ShortKey = "tier.short.alpinist", VanillaKey = "ALPINIST",
-                DarkHex = "55FFFF", LightHex = "007A7A" },   // 登山家: 钻石青
+                DarkHex = "55FFFF", LightHex = "" },   // 登山家: 钻石青
             new TierDef { Floor = 1200, Div2Floor = 1300, Div3Floor = 1400, ProgFloor = 1200, ProgCeil = 1500,
                 NameKey = "tier.climber", ShortKey = "tier.short.climber", VanillaKey = "CLIMBER",
-                DarkHex = "55FF55", LightHex = "1E7E1E" },   // 攀岩者: 绿宝石绿
+                DarkHex = "55FF55", LightHex = "" },   // 攀岩者: 绿宝石绿
             new TierDef { Floor = 900, Div2Floor = 1000, Div3Floor = 1100, ProgFloor = 900, ProgCeil = 1200,
                 NameKey = "tier.hiker", ShortKey = "tier.short.hiker", VanillaKey = "HIKER",
-                DarkHex = "FFAA00", LightHex = "A86A00" },   // 徒步者: 金黄
+                DarkHex = "FFAA00", LightHex = "" },   // 徒步者: 金黄
             new TierDef { Floor = 600, Div2Floor = 700, Div3Floor = 800, ProgFloor = 600, ProgCeil = 900,
                 NameKey = "tier.scout", ShortKey = "tier.short.scout", VanillaKey = "SCOUT",
-                DarkHex = "FFFFFF", LightHex = "555555" },   // 侦察兵: 纯白 / 钢灰
+                DarkHex = "FFFFFF", LightHex = "" },   // 侦察兵: 纯白
             new TierDef { Floor = 0, Div2Floor = 400, Div3Floor = 500, ProgFloor = 0, ProgCeil = 600,
                 NameKey = "tier.tenderfoot", ShortKey = "tier.short.tenderfoot", VanillaKey = "SCOUT",
-                DarkHex = "AAAAAA", LightHex = "5A5A5A" }    // 初学者: 浅灰 / 深灰
+                DarkHex = "AAAAAA", LightHex = "" }    // 初学者: 浅灰
         };
+
+        // 浅色羊皮纸底 (接近 #F8FAF8) 的大号文字对比度需 >= 3:1,
+        // 等价于前景相对亮度 <= 0.30: 同色相等比压暗直到满足, 颜色不失真又能看清
+        private const float LightBgMaxLuminance = 0.30f;
+
+        static TierCatalog()
+        {
+            for (int i = 0; i < Table.Length; i++)
+            {
+                Table[i].LightHex = DeriveOnLight(Table[i].DarkHex);
+            }
+        }
+
+        private static string DeriveOnLight(string hex)
+        {
+            int r, g, b;
+            if (!TryParseHex(hex, out r, out g, out b)) return hex;
+            if (Luminance(r, g, b) <= LightBgMaxLuminance) return hex.ToUpperInvariant();
+            for (int step = 0; step < 24; step++)
+            {
+                r = (int)(r * 0.85f);
+                g = (int)(g * 0.85f);
+                b = (int)(b * 0.85f);
+                if (Luminance(r, g, b) <= LightBgMaxLuminance) break;
+            }
+            return r.ToString("X2") + g.ToString("X2") + b.ToString("X2");
+        }
+
+        private static bool TryParseHex(string hex, out int r, out int g, out int b)
+        {
+            r = g = b = 0;
+            if (string.IsNullOrEmpty(hex)) return false;
+            string s = hex.Trim().TrimStart('#');
+            if (s.Length != 6) return false;
+            return int.TryParse(s.Substring(0, 2), System.Globalization.NumberStyles.HexNumber, null, out r)
+                && int.TryParse(s.Substring(2, 2), System.Globalization.NumberStyles.HexNumber, null, out g)
+                && int.TryParse(s.Substring(4, 2), System.Globalization.NumberStyles.HexNumber, null, out b);
+        }
+
+        // sRGB 相对亮度 (WCAG 口径)
+        private static float Luminance(int r, int g, int b)
+        {
+            return 0.2126f * Channel(r) + 0.7152f * Channel(g) + 0.0722f * Channel(b);
+        }
+
+        private static float Channel(int value)
+        {
+            float c = value / 255f;
+            return c <= 0.03928f ? c / 12.92f : (float)Math.Pow((c + 0.055f) / 1.055f, 2.4);
+        }
 
         // 本地化解析器由 Boot 层注入 (绑定 CsrLoc.T), Core 不直接依赖 UI 词典
         private static Func<string, string> _localizer = delegate (string key) { return key; };

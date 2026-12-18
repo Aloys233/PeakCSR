@@ -1,0 +1,157 @@
+import { esc } from "./dom.js";
+
+// 原版道具 WebP 雪碧图图集 (website/assets/items/atlas.json + sprite.webp)
+// 图标坐标与官方中文名统一以图集为数据源；图集加载前或未收录新道具时退回极简短标签
+let atlasState = "idle"; // idle | loading | ready | missing
+let atlasData = null;
+const atlasListeners = new Set();
+
+export function getItemAtlasState() {
+  return atlasState;
+}
+
+export function ensureItemAtlas(onReady) {
+  if (typeof onReady === "function") {
+    if (atlasState === "ready") {
+      onReady(atlasData);
+      return;
+    }
+    if (atlasState !== "missing") atlasListeners.add(onReady);
+  }
+  if (atlasState !== "idle") return;
+  atlasState = "loading";
+
+  fetch("./assets/items/atlas.json", { headers: { Accept: "application/json" } })
+    .then((resp) => (resp.ok ? resp.json() : null))
+    .then((data) => {
+      if (data && data.sprite && data.tile > 0 && (data.byId || data.byKey)) {
+        atlasData = data;
+        atlasState = "ready";
+        for (const fn of atlasListeners) {
+          try { fn(atlasData); } catch {}
+        }
+      } else {
+        atlasState = "missing";
+      }
+      atlasListeners.clear();
+    })
+    .catch(() => {
+      atlasState = "missing";
+      atlasListeners.clear();
+    });
+}
+
+// 槽位边框与底色分类: relic(护符遗物) / med(医疗恢复) / tool(攀爬工具) / food(食物饮料) / util(辅助道具)
+function inferCategory(key) {
+  const lower = key.toLowerCase();
+  if (lower.includes("amulet") || lower.includes("gem") || lower.includes("idol")
+    || lower.includes("skull") || lower.includes("effigy") || lower.includes("bugle_magic")
+    || lower.includes("warp") || lower.includes("pandora") || lower.includes("bookofbones")
+    || lower.includes("ritual") || lower.includes("faerie") || lower.includes("infinite")
+    || lower.includes("scoutshonor")) {
+    return "relic";
+  }
+  if (lower.includes("heal") || lower.includes("aid") || lower.includes("bandage")
+    || lower.includes("antidote") || lower.includes("cure") || lower.includes("aloe")
+    || lower.includes("sunscreen") || lower.includes("heat") || lower.includes("medicinal")) {
+    return "med";
+  }
+  if (lower.includes("rope") || lower.includes("hook") || lower.includes("spike")
+    || lower.includes("chalk") || lower.includes("chain") || lower.includes("balloon")
+    || lower.includes("glider") || lower.includes("jetpack") || lower.includes("rocket")
+    || lower.includes("parachute") || lower.includes("parasol") || lower.includes("shroom")
+    || lower.includes("bean") || lower.includes("cannon") || lower.includes("zooka")
+    || lower.includes("fungus")) {
+    return "tool";
+  }
+  if (lower.includes("berry") || lower.includes("mushroom") || lower.includes("coconut")
+    || lower.includes("egg") || lower.includes("honey") || lower.includes("cookie")
+    || lower.includes("milk") || lower.includes("drink") || lower.includes("food")
+    || lower.includes("glizzy") || lower.includes("frog") || lower.includes("lollipop")
+    || lower.includes("granola") || lower.includes("trailmix") || lower.includes("marshmallow")
+    || lower.includes("worm")) {
+    return "food";
+  }
+  return "util";
+}
+
+function compactFallbackLabel(rawKey, zh) {
+  const label = String(zh || "").trim();
+  if (label && label.length <= 3) return label;
+  const cleaned = String(rawKey || "")
+    .replace(/^Item_/i, "")
+    .replace(/_?Variant$/i, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  if (!cleaned) return label ? label.slice(0, 3) : "?";
+  const words = cleaned.split(/\s+/);
+  if (words.length === 1) return words[0].slice(0, 4);
+  return words.map((w) => w[0]).join("").toUpperCase().slice(0, 4);
+}
+
+export function resolveItemMeta(slot) {
+  if (!slot || typeof slot !== "object") return null;
+  const key = String(slot.k || "").trim();
+  const hasId = slot.id !== undefined && slot.id !== null && Number.isInteger(Number(slot.id)) && Number(slot.id) >= 0;
+  const id = hasId ? Number(slot.id) : -1;
+  if (!key && !hasId) return null;
+
+  let spriteEntry = null;
+  if (atlasData) {
+    if (key && atlasData.byKey && atlasData.byKey[key]) {
+      spriteEntry = atlasData.byKey[key];
+    } else if (hasId && atlasData.byId && atlasData.byId[String(id)]) {
+      spriteEntry = atlasData.byId[String(id)];
+    }
+  }
+
+  const zh = (spriteEntry && spriteEntry.zh)
+    || (key ? key.replace(/^Item_/i, "").replace(/_/g, " ") : `#${id}`);
+  const short = compactFallbackLabel(key, zh);
+  const cat = inferCategory(key);
+
+  return {
+    id,
+    key,
+    zh,
+    short,
+    cat,
+    uses: Number(slot.u) || 0,
+    sprite: spriteEntry && atlasData ? {
+      url: atlasData.sprite,
+      x: Number(spriteEntry.x) || 0,
+      y: Number(spriteEntry.y) || 0,
+      tile: Number(atlasData.tile) || 48,
+      width: Number(atlasData.width) || 0,
+      height: Number(atlasData.height) || 0
+    } : null
+  };
+}
+
+export function renderItemSlotHtml(slot, { selected = false, mini = false } = {}) {
+  const meta = resolveItemMeta(slot);
+  const cls = `live-slot${selected ? " is-selected" : ""}${mini ? " is-mini" : ""}${meta ? ` cat-${meta.cat}` : " is-empty"}`;
+  if (!meta) {
+    return `<span class="${cls}" aria-label="空槽位"></span>`;
+  }
+
+  const tipSub = [
+    meta.uses > 0 ? `剩余 ${meta.uses} 次` : "",
+    selected ? "当前手持" : ""
+  ].filter(Boolean).join(" · ");
+  const usesHtml = meta.uses > 0 ? `<em class="live-slot-uses mono">${meta.uses}</em>` : "";
+
+  if (meta.sprite) {
+    const { url, x, y, tile, width, height } = meta.sprite;
+    const size = mini ? 24 : 28;
+    const scale = size / tile;
+    const bgW = width > 0 ? `${(width * scale).toFixed(1)}px` : "auto";
+    const bgH = height > 0 ? `${(height * scale).toFixed(1)}px` : "auto";
+    const bgX = `${(-x * scale).toFixed(1)}px`;
+    const bgY = `${(-y * scale).toFixed(1)}px`;
+    const style = `background-image:url('${esc(url)}');background-size:${bgW} ${bgH};background-position:${bgX} ${bgY}`;
+    return `<span class="${cls} has-sprite" data-tip="${esc(meta.zh)}"${tipSub ? ` data-tip-sub="${esc(tipSub)}"` : ""}><i class="live-slot-sprite" style="${style}" aria-hidden="true"></i>${usesHtml}</span>`;
+  }
+
+  return `<span class="${cls}" data-tip="${esc(meta.zh)}"${tipSub ? ` data-tip-sub="${esc(tipSub)}"` : ""}><span class="live-slot-text">${esc(meta.short)}</span>${usesHtml}</span>`;
+}

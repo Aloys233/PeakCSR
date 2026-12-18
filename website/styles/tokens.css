@@ -128,14 +128,26 @@
   --mtn-contour-opacity: .18;
   --mtn-flag: var(--accent-hi);
   --summit-head-bg: linear-gradient(110deg, rgba(61, 99, 214, .2), transparent);
-  --tooltip-bg: var(--inset-hi);
-  --tooltip-border: rgba(255, 154, 69, .35);
+  --tooltip-bg: rgba(13, 18, 34, .95);
+  --tooltip-border: rgba(143, 166, 255, .3);
+  --tooltip-shadow: 0 12px 30px rgba(0, 0, 0, .5);
+  --svs-bg: #101524;
+  --svs-row-alt: rgba(238, 240, 246, .04);
+  --svs-left-lead: #45d9ff;
+  --svs-right-lead: #f5b041;
+  --svs-lag: #f2645a;
+  --pbar-dim-bg: #0f1423;
+  --seg-unknown: #55607d;
   --chart-grid: rgba(238, 240, 246, .09);
   --chart-guide: rgba(238, 240, 246, .35);
   --chart-elo-fill-top: rgba(255, 122, 15, .25);
   --chart-elo-fill-bottom: rgba(255, 122, 15, 0);
   --chart-live-fill-top: rgba(74, 222, 128, .22);
   --chart-live-fill-bottom: rgba(74, 222, 128, 0);
+  --climb-bg: #0b1020;
+  --climb-border: rgba(238, 240, 246, .1);
+  --climb-chip-bg: rgba(238, 240, 246, .06);
+  --climb-chip-hover: rgba(238, 240, 246, .12);
 
   /* Component tokens */
   --shadow: 0 18px 50px rgba(0, 0, 0, .34);
@@ -271,14 +283,26 @@
   --mtn-contour-opacity: .16;
   --mtn-flag: var(--accent);
   --summit-head-bg: linear-gradient(110deg, rgba(47, 87, 203, .11), transparent);
-  --tooltip-bg: #ffffff;
-  --tooltip-border: rgba(232, 98, 0, .38);
+  --tooltip-bg: rgba(255, 255, 255, .97);
+  --tooltip-border: rgba(18, 26, 47, .16);
+  --tooltip-shadow: 0 12px 28px rgba(18, 26, 47, .16);
+  --svs-bg: #f5f8fe;
+  --svs-row-alt: rgba(18, 26, 47, .042);
+  --svs-left-lead: #0284c7;
+  --svs-right-lead: #c86d00;
+  --svs-lag: #dc2626;
+  --pbar-dim-bg: #e5ecf7;
+  --seg-unknown: #94a3b8;
   --chart-grid: rgba(18, 26, 47, .1);
   --chart-guide: rgba(18, 26, 47, .35);
   --chart-elo-fill-top: rgba(232, 98, 0, .2);
   --chart-elo-fill-bottom: rgba(232, 98, 0, 0);
   --chart-live-fill-top: rgba(21, 128, 61, .2);
   --chart-live-fill-bottom: rgba(21, 128, 61, 0);
+  --climb-bg: #f4f7fc;
+  --climb-border: rgba(18, 26, 47, .12);
+  --climb-chip-bg: rgba(18, 26, 47, .05);
+  --climb-chip-hover: rgba(18, 26, 47, .1);
 
   --shadow: 0 18px 42px rgba(18, 26, 47, .1);
   --shadow-soft: 0 8px 22px rgba(18, 26, 47, .07);

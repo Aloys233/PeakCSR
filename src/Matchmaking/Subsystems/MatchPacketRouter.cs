@@ -186,7 +186,7 @@ namespace PeakCSR
                 if (s.State != CsMatchState.Finished && s.State != CsMatchState.Idle && !s.MatchVoided)
                 {
                     PcsrLog.LogInfo("[PeakCSR] 对手阵亡，本局判胜。");
-                    _owner.Settlement.ConcludeMatch(s, true, CsrLoc.T("status.win.opp_died", s.OpponentName));
+                    _owner.Settlement.ConcludeMatch(s, true, CsrLoc.T("status.win.opp_died", s.OpponentName), "loser_died");
                 }
                 return;
             }
@@ -199,7 +199,7 @@ namespace PeakCSR
                 {
                     PcsrLog.LogInfo("[PeakCSR] 对手主动退出对局 (LEAVE)，判定我方胜利。");
                     _owner.Gateway.PushSystemChat(CsrLoc.T("chat.leave.opp", s.OpponentName));
-                    _owner.Settlement.ConcludeMatch(s, true, CsrLoc.T("status.win.opp_left", s.OpponentName));
+                    _owner.Settlement.ConcludeMatch(s, true, CsrLoc.T("status.win.opp_left", s.OpponentName), "loser_left");
                 }
                 return;
             }
@@ -211,7 +211,7 @@ namespace PeakCSR
                 {
                     PcsrLog.LogInfo("[PeakCSR] 收到对手投降协议，本局判胜。");
                     _owner.Gateway.PushSystemChat(CsrLoc.T("chat.forfeit.opp", s.OpponentName));
-                    _owner.Settlement.ConcludeMatch(s, true, CsrLoc.T("status.win.opp_dnf", s.OpponentName));
+                    _owner.Settlement.ConcludeMatch(s, true, CsrLoc.T("status.win.opp_dnf", s.OpponentName), "loser_forfeit");
                 }
                 return;
             }

@@ -38,7 +38,8 @@ function syncButton(button, theme) {
   if (label) label.textContent = isLight ? "深色" : "浅色";
   button.setAttribute("aria-pressed", String(isLight));
   button.setAttribute("aria-label", isLight ? "切换到深色模式" : "切换到浅色模式");
-  button.setAttribute("title", isLight ? "切换到深色模式" : "切换到浅色模式");
+  button.setAttribute("data-tip", isLight ? "切换到深色模式" : "切换到浅色模式");
+  button.removeAttribute("title");
 }
 
 export function applyTheme(theme, { persist = false, button = null } = {}) {

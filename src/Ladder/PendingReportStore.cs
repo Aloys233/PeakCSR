@@ -32,6 +32,9 @@ namespace PeakCSR
             public int Route;
             // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知)
             public int SeedType = -1;
+            public string BiomeCode = "";
+            public string EndReason = "";
+            public int[] SegmentWeights;
             public long DurationMs;
             public float MyProgress;
             public float OppProgress;
@@ -39,6 +42,16 @@ namespace PeakCSR
             public bool OppEnteredNadir;
             public bool IsVoid;
             public string VoidReason = "";
+            // 随战报落盘的分段快照 (老队列文件缺省为 null, 向后兼容)
+            public List<CloudSplitDto> MySplits;
+            public List<CloudSplitDto> OppSplits;
+            // 攀爬曲线快照 (老队列文件缺省为 null, 向后兼容)
+            public long[][] MyCurve;
+            public long[][] OppCurve;
+            public List<ClimbCurveEvent> MyEvents;
+            public List<ClimbCurveEvent> OppEvents;
+            public AffStatsDto MyAffStats;
+            public AffStatsDto OppAffStats;
             public int Attempts;
         }
 

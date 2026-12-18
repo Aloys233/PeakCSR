@@ -31,6 +31,47 @@ namespace PeakCSR
             return list.Count > 0 ? list : null;
         }
 
+        // 赛中观测到的对手分段 -> 云端兜底格式
+        // 仅在对手本人未上报或分段缺失时由云端采纳, 防止单方结算/对手离线导致回看缺半边分段
+        public static List<CloudSplitDto> BuildOppSplitPayload(CsrPostMatchData data)
+        {
+            if (data == null || data.Splits == null || data.Splits.Count == 0) return null;
+            List<CloudSplitDto> list = new List<CloudSplitDto>();
+            for (int i = 0; i < data.Splits.Count; i++)
+            {
+                CsrSplitRow row = data.Splits[i];
+                if (row == null || !row.OppReached) continue;
+                if (row.OppMs <= 0) continue;
+                list.Add(new CloudSplitDto
+                {
+                    Key = row.Key ?? "",
+                    SegMs = row.OppSegMs,
+                    CumMs = row.OppMs,
+                    Estimated = row.OppEstimated,
+                    Reached = true
+                });
+            }
+            return list.Count > 0 ? list : null;
+        }
+
+        // 本局真实锚点链各段代价权值 -> 云端展示格式
+        // 取自赛中固化的 SegmentProgressPlan, 让网站门户按地图真实比例切分每段群系进度条
+        public static int[] BuildSegmentWeights(SegmentProgressPlan plan)
+        {
+            if (plan == null || !plan.Valid || plan.Count <= 0 || plan.Bound == null || plan.Bound.Length < plan.Count + 1)
+            {
+                return null;
+            }
+            int[] weights = new int[plan.Count];
+            for (int i = 0; i < plan.Count; i++)
+            {
+                int span = Mathf.RoundToInt(plan.Bound[i + 1] - plan.Bound[i]);
+                if (span <= 0) return null;
+                weights[i] = span;
+            }
+            return weights;
+        }
+
         // 战报快照构建 (原 BuildPostMatchData 原样迁移)
         // 返回构建出的快照, 让调用方能直接用于上报, 避免回头读全局单例
         public static CsrPostMatchData BuildPostMatchData(IRankedPeakGateway gw, MatchSession session, bool iWon,

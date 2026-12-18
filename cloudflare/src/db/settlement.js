@@ -36,6 +36,7 @@ export async function settleEloOnDb(
   seedType = -1,
   winnerEnteredNadir = false,
   loserEnteredNadir = false,
+  extraMeta = {},
 ) {
   const winPlayer = await getOrCreate(db, winnerId, winnerName, winnerSeedElo);
   const losePlayer = await getOrCreate(db, loserId, loserName, loserSeedElo);
@@ -73,6 +74,10 @@ export async function settleEloOnDb(
   const winModeCols = modeColumns(format, "wins");
   const loseModeCols = modeColumns(format, "losses");
 
+  const biomeCode = String((extraMeta && extraMeta.biomeCode) || "");
+  const endReason = String((extraMeta && extraMeta.endReason) || "");
+  const segmentWeights = String((extraMeta && extraMeta.segmentWeights) || "");
+
   // 历史行放在批次最前且不使用 OR IGNORE
   // 连胜快照: 作废回滚时靠它把 streak / best_streak 精确还原, 不做近似减法
   const batch = [
@@ -84,8 +89,8 @@ export async function settleEloOnDb(
         win_streak_before, lose_streak_before, win_best_streak_before,
         level_index, ascent, format, playstyle, route, duration_ms, winner_progress, loser_progress,
         winner_entered_nadir, loser_entered_nadir,
-        verify_method, is_void, settled_at, seed_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        verify_method, is_void, settled_at, seed_type, biome_code, end_reason, segment_weights)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
       )
       .bind(
         key,
@@ -115,6 +120,9 @@ export async function settleEloOnDb(
         verifyMethod,
         now,
         seedType,
+        biomeCode,
+        endReason,
+        segmentWeights,
       ),
     db
       .prepare(
@@ -210,7 +218,10 @@ export async function recordVoidSettlement(
   seedType = -1,
   reporterEnteredNadir = false,
   opponentEnteredNadir = false,
+  extraMeta = {},
 ) {
+  const biomeCode = String((extraMeta && extraMeta.biomeCode) || "");
+  const segmentWeights = String((extraMeta && extraMeta.segmentWeights) || "");
   // 作废局也要记录双方当时的 ELO, 否则历史面板会显示 0->0 这种无意义的分数
   // 连胜同样留底, 保持两条写入路径的列语义一致
   const [pReporter, pOpponent] = await Promise.all([
@@ -234,8 +245,8 @@ export async function recordVoidSettlement(
       win_streak_before, lose_streak_before,
       level_index, ascent, format, playstyle, route, duration_ms, winner_progress, loser_progress,
       winner_entered_nadir, loser_entered_nadir,
-      verify_method, is_void, settled_at, seed_type)
-     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      verify_method, is_void, settled_at, seed_type, biome_code, end_reason, segment_weights)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, '', ?)`,
     )
     .bind(
       key,
@@ -262,6 +273,8 @@ export async function recordVoidSettlement(
       verifyMethod,
       now,
       seedType,
+      biomeCode,
+      segmentWeights,
     )
     .run();
 }

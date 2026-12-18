@@ -23,9 +23,24 @@ namespace PeakCSR
         public string VoidReason = "";
         public PcsrPlaystyle Playstyle = PcsrPlaystyle.Standard;
         public int SeedType = -1;
+        // 本局群系路线代码 (如 "SRMV" / "STAG", 仅展示用, 不参与签名)
+        public string BiomeCode = "";
+        // 精确结束原因 ("summit" / "loser_died" / "loser_forfeit" / "loser_left", 仅展示用)
+        public string EndReason = "";
+        // 真实锚点链各段代价权值 (供网站进度条精确切段, 仅展示用)
+        public int[] SegmentWeights;
         public bool SelfEnteredNadir;
         public bool OppEnteredNadir;
         public List<CloudSplitDto> MySplits;
+        // 赛中观测到的对手分段 (可选): 仅作云端兜底, 绝不覆盖对手本人实报
+        public List<CloudSplitDto> OppSplits;
+        // 攀爬曲线 [[相对开赛毫秒, 进度千分比], ...] (仅展示用, 不参与签名); 对手侧同样仅作兜底
+        public long[][] MyCurve;
+        public long[][] OppCurve;
+        public List<ClimbCurveEvent> MyEvents;
+        public List<ClimbCurveEvent> OppEvents;
+        public AffStatsDto MyAffStats;
+        public AffStatsDto OppAffStats;
         public MatchIntegritySummary Integrity;
     }
 

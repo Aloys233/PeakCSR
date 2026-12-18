@@ -17,6 +17,7 @@ body {
   text-rendering: optimizeLegibility;
   transition: background-color 220ms ease-out, color 220ms ease-out;
 }
+body[data-page="matches"] { --content: 1480px; }
 body::before {
   content: "";
   position: fixed;

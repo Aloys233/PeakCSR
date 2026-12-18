@@ -3,6 +3,7 @@
 // 与 history.js 的区别: history 按 steamId 查个人战绩, 这里给全局视角。
 // 字段命名与 history.js 保持一致, 前端可以复用同一套渲染逻辑。
 import { jsonResp, parseMaybeInt } from "../lib/http.js";
+import { parseSegmentWeights } from "../lib/splits.js";
 
 const MAX_LIMIT = 50;
 const DEFAULT_LIMIT = 20;
@@ -17,7 +18,8 @@ export async function handleRecentMatches(url, env) {
           s.winner_steam_id, s.loser_steam_id,
           s.winner_delta, s.loser_delta,
           s.win_elo_before, s.win_elo_after, s.lose_elo_before, s.lose_elo_after,
-          s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type, s.duration_ms,
+          s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type,
+          s.biome_code, s.end_reason, s.segment_weights, s.duration_ms,
           s.winner_progress, s.loser_progress,
           s.winner_entered_nadir, s.loser_entered_nadir,
           s.verify_method, s.settled_at,
@@ -53,6 +55,9 @@ export async function handleRecentMatches(url, env) {
       playstyle: r.playstyle || 0,
       route: r.route || 0,
       seedType: r.seed_type === undefined || r.seed_type === null ? -1 : r.seed_type,
+      biomeCode: r.biome_code || "",
+      endReason: r.end_reason || "",
+      segmentWeights: parseSegmentWeights(r.segment_weights),
       durationMs: r.duration_ms,
       winnerProgress: r.winner_progress,
       loserProgress: r.loser_progress,

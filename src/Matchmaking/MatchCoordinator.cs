@@ -486,6 +486,7 @@ namespace PeakCSR
             if (BlockedByForeignScene()) return;
 
             StartNewSession(_preferredFormat, _preferredAscent, rated: false, strictRuleset: false);
+            _currentSession.IsPrivateLobby = true;
             Matchmaker.CreateNew1v1Lobby(_currentSession, isPublicLobby: false);
         }
 
@@ -512,6 +513,8 @@ namespace PeakCSR
 
             StartNewSession(_preferredFormat, _preferredAscent, _preferredIsRated, strictRuleset: false);
             MatchSession s = _currentSession;
+            // 邀请码直连默认保守视作邀请房; 进房后若 RaceInfo 明确标明公开则由 RegisterRoomEntry 校准
+            s.IsPrivateLobby = true;
             s.PendingPlaystyle = _preferredPlaystyle;
             s.StatusMessage = CsrLoc.T("status.joining_code", cleanCode);
             PcsrLog.LogInfo("[PeakCSR] 正在通过邀请码加入 1v1 房间: " + cleanCode);
@@ -704,7 +707,7 @@ namespace PeakCSR
             PcsrLog.LogInfo("[PeakCSR] 本机主动退出对局 (ESC 返回主菜单)，已向对手广播 LEAVE 宣告: " + (sent ? "成功" : "未送达"));
 
             // 关键: 本地必须按"判负"结算, 绝不能走随后 OnLeftMatchScene 的作废路径
-            if (Settlement.ConcludeLocalLoss(s, CsrLoc.T("status.loss.quit")))
+            if (Settlement.ConcludeLocalLoss(s, CsrLoc.T("status.loss.quit"), "loser_left"))
             {
                 PcsrLog.LogInfo("[PeakCSR] 主动退出已按判负结算。");
             }
@@ -771,7 +774,7 @@ namespace PeakCSR
             }
 
             Gateway.PushSystemChat(CsrLoc.T("chat.forfeit.self"));
-            Settlement.ConcludeMatch(s, false, CsrLoc.T("status.loss.forfeit"));
+            Settlement.ConcludeMatch(s, false, CsrLoc.T("status.loss.forfeit"), "loser_forfeit");
         }
 
         public void LeaveMatch()

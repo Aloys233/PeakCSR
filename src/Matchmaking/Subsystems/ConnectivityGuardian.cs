@@ -86,7 +86,7 @@ namespace PeakCSR
                 if (session.SelfDiedConcluded)
                 {
                     PcsrLog.LogInfo("[PeakCSR] 玩家阵亡后离开对局地图，按判负结算。");
-                    _owner.Settlement.ConcludeLocalLoss(session, CsrLoc.T("status.loss.dnf"));
+                    _owner.Settlement.ConcludeLocalLoss(session, CsrLoc.T("status.loss.dnf"), "loser_died");
                     return;
                 }
                 if (_owner.IsLocalDead() && _owner.Settlement.ConcludeSelfDeath(session))
@@ -600,7 +600,7 @@ namespace PeakCSR
             {
                 PcsrLog.LogWarning("[PeakCSR] 观察窗到期，我方已登顶完毕且对手未宣告，判我方胜。");
                 _owner.Settlement.ConcludeMatch(session, true,
-                    CsrLoc.T("status.win.peak", CsrFormat.FormatClock(session.SelfPeakMs / 1000.0)));
+                    CsrLoc.T("status.win.peak", CsrFormat.FormatClock(session.SelfPeakMs / 1000.0)), "summit");
                 return;
             }
 

@@ -64,6 +64,8 @@ namespace PeakCSR
             s.CaptureLiveSplits(self, opp, race);
 
             ApplyStatusTransitions(s, gw, race, oppFinishedHint, oppFinishedMs);
+            // 状态迁移后再采样: 保证 MatchStartTime 已就位, 且只在 Running 阶段记录
+            s.RecordClimbSamples(self, opp);
             TryEvaluateWinCondition(s, race, self, opp);
 
             s.Notify();

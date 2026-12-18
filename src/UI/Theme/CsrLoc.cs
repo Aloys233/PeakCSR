@@ -196,6 +196,11 @@ namespace PeakCSR
             { "chat.seedtype", PcsrColors.Wrap(PcsrColors.Warning, "[PCSR] 本局宝石分布：{0}（{1}开）") },
             // 开赛冷知识
             { "chat.tips", PcsrColors.Wrap(PcsrColors.Warning, "[PCSR] Tips:") + " {0}" },
+            // 聊天室历史回滚状态栏
+            { "chat.history.all", "聊天记录 ({0} 条)" },
+            { "chat.history.hint", "滚轮 / PgUp 回看历史 ({0} 条)" },
+            { "chat.history.viewing", "历史记录 {0}-{1} / {2} · End 回到底部" },
+            { "chat.history.unread", "历史 {0}-{1} / {2} · 下方 {3} 条新消息 (End 回底)" },
 
             // ===== PB 突破 toast =====
             { "toast.pb.title", "新纪录！" },
@@ -813,6 +818,11 @@ namespace PeakCSR
             { "seedtype.summary.item", "Biome {0} {1}" },
             { "chat.seedtype", PcsrColors.Wrap(PcsrColors.Warning, "[PCSR] Gem distribution: {0} ({1} start)") },
             { "chat.tips", PcsrColors.Wrap(PcsrColors.Warning, "[PCSR] Tip:") + " {0}" },
+            // Live chat history scroll header
+            { "chat.history.all", "Chat history ({0})" },
+            { "chat.history.hint", "Scroll / PgUp for history ({0})" },
+            { "chat.history.viewing", "History {0}-{1} / {2} · End: latest" },
+            { "chat.history.unread", "History {0}-{1} / {2} · {3} new below (End)" },
 
             // PB break toast
             { "toast.pb.title", "NEW PB!" },

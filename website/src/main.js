@@ -1,9 +1,11 @@
 import { api } from "./core/api.js";
 import { mountThemeToggle } from "./core/theme.js";
+import { mountTooltipSystem } from "./core/tooltip.js";
+import { mountGradeStars } from "./core/grade.js";
 import { parseRoute, replaceRouteQuery, startRouter } from "./core/router.js";
 import { emptyState, esc, icon } from "./core/dom.js";
 import { clockHM, fullTime, integer, winRate } from "./core/format.js";
-import { TRACKABLE_BIOMES } from "./core/game.js";
+import { displayName, TRACKABLE_BIOMES } from "./core/game.js";
 import { hero, statsGrid, summitPreview, formatLegend } from "./domains/stats/view.js";
 import { podium, rankBoard, tierLegend } from "./domains/ranking/view.js";
 import { buildPublicMetaMap, matchesSummaryStrip, matchFeed } from "./domains/match/view.js";
@@ -15,6 +17,9 @@ import {
 } from "./domains/player/profile.js";
 import { mountEloChart } from "./domains/player/chart.js";
 import { presenceCard, presenceTrend, mountPresenceChart } from "./domains/presence/view.js";
+import { createLiveMatchStream } from "./domains/presence/live-stream.js";
+import { destroyLiveCurves, formatLiveClock, patchLiveSection } from "./domains/presence/live-view.js";
+import { ensureItemAtlas } from "./core/items.js";
 import { SR_KINDS, speedrunBoard, speedrunGrid, speedrunHero, speedrunToolbar } from "./domains/speedrun/view.js";
 import { rulesPage } from "./domains/rules/view.js";
 
@@ -107,7 +112,7 @@ async function renderHome() {
     app.innerHTML = `${hero(stats, entries[0], presence)}${statsGrid(stats)}
       <div class="home-grid">
         <section class="home-feed notice-sheet enter" aria-labelledby="recent-title">
-          <div class="sheet-head"><div class="section-heading section-compact"><div><div class="eyebrow">LATEST FIELD REPORTS</div><h2 id="recent-title">山脚下的最新战报</h2><p>点击任意战报即可原位展开双方逐段群系耗时与技术明细。</p></div><a class="text-link" href="#/matches">全部战报 ${icon("arrow")}</a></div></div>
+          <div class="sheet-head"><div class="section-heading section-compact"><div><div class="eyebrow">LATEST FIELD REPORTS</div><h2 id="recent-title">最新战报</h2></div><a class="text-link" href="#/matches">全部战报 ${icon("arrow")}</a></div></div>
           <div class="perforation" aria-hidden="true"></div>
           <div id="home-matches-slot">${matches.length ? matchFeed(matches) : emptyState("山顶还很安静", "还没有对局——去游戏里开一局，成为第一份战报吧。", '<a class="button button-secondary" href="#/leaderboard">先看看冲线榜</a>')}</div>
         </section>
@@ -237,6 +242,7 @@ async function renderSpeedrun(params = new URLSearchParams()) {
     app.innerHTML = `${speedrunHero()}
       <div id="sr-toolbar-slot">${speedrunToolbar(srState.kind, srState.playstyle, srState.view)}</div>
       <div id="sr-content">${renderSpeedrunContent(data, info)}</div>`;
+    mountGradeStars(app);
     bindSpeedrunToolbar(version);
     bindSpeedrunContent(version);
     footStats.textContent = `全服速通榜 · ${info.name} · ${srState.view === "avg" ? "平均" : "最佳"} · 共 ${integer(data.total)} 位玩家`;
@@ -262,6 +268,7 @@ async function refreshSpeedrunContent(version, { scrollToBoard = false } = {}) {
     if (isStale(version) || seq !== srFetchSeq) return;
     srState.cache = data;
     content.innerHTML = renderSpeedrunContent(data, info);
+    mountGradeStars(content);
     bindSpeedrunContent(version);
     footStats.textContent = `全服速通榜 · ${info.name} · ${srState.view === "avg" ? "平均" : "最佳"} · 共 ${integer(data.total)} 位玩家`;
     setRefreshed(data.refreshedAt);
@@ -388,11 +395,49 @@ function filterMatches(matches, filter, query = "") {
   return list;
 }
 
-function renderMatchesBody(matches, visible, highlightKey) {
+function renderMatchesBody(matches, visible, highlightKey, filter = "all") {
   if (!matches.length) {
     return emptyState("山顶还很安静", "还没有对局——去游戏里开一局吧。", '<a class="button button-primary" href="#/leaderboard">查看冲线榜</a>');
   }
-  return `<section class="matches-board notice-sheet" aria-label="最近对局时间线">${visible.length ? matchFeed(visible, { highlightKey }) : emptyState("这个筛选条件下没有战报", "换个筛选或清空关键词试试，或者去游戏里再开一局。", '<a class="button button-secondary" href="#/leaderboard">查看冲线榜</a>')}</section>`;
+  if (!visible.length) {
+    return `<section class="matches-board notice-sheet" aria-label="对局战报">${emptyState("这个筛选条件下没有战报", "换个筛选或清空关键词试试。", '<a class="button button-secondary" href="#/leaderboard">查看冲线榜</a>')}</section>`;
+  }
+
+  // 默认与纯体术视图：等宽双栏（左：全山标准 + 高难天阶，右：单群系冲刺）
+  const useSplitView = filter === "all" || filter === "pure";
+  if (!useSplitView) {
+    return `<section class="matches-board notice-sheet" aria-label="对局战报">${matchFeed(visible, { highlightKey })}</section>`;
+  }
+
+  const fullList = visible.filter((m) => Number(m.format) !== 2);
+  const sprintList = visible.filter((m) => Number(m.format) === 2);
+
+  return `<div class="matches-split-grid">
+    <section class="matches-col notice-sheet" aria-labelledby="matches-col-full">
+      <div class="matches-col-head">
+        <div class="matches-col-title">
+          <h2 id="matches-col-full">全山标准 · 高难天阶</h2>
+        </div>
+        <span class="matches-col-count mono">${fullList.length} 场</span>
+      </div>
+      <div class="perforation" aria-hidden="true"></div>
+      ${fullList.length
+        ? matchFeed(fullList, { highlightKey })
+        : `<div class="matches-col-empty">暂无全山或高难天阶战报</div>`}
+    </section>
+    <section class="matches-col notice-sheet" aria-labelledby="matches-col-sprint">
+      <div class="matches-col-head">
+        <div class="matches-col-title">
+          <h2 id="matches-col-sprint">单群系冲刺</h2>
+        </div>
+        <span class="matches-col-count mono">${sprintList.length} 场</span>
+      </div>
+      <div class="perforation" aria-hidden="true"></div>
+      ${sprintList.length
+        ? matchFeed(sprintList, { highlightKey })
+        : `<div class="matches-col-empty">暂无单群系冲刺战报</div>`}
+    </section>
+  </div>`;
 }
 
 function syncMatchesQuery() {
@@ -414,8 +459,7 @@ async function renderMatches(params = new URLSearchParams()) {
   const mountMatchesPage = (matches, refreshedAt) => {
     const visible = filterMatches(matches, matchesState.filter, matchesState.query);
     app.innerHTML = `<div class="matches-page">
-      <div class="page-masthead enter"><div><div class="eyebrow">FIELD REPORT CHRONICLE</div><h1>对局战报</h1>
-        <p>点击任意战报卡片可原位展开双方逐段群系耗时比例、分差对比与赛局档案，也可一键复制直达链接分享。</p></div>
+      <div class="page-masthead enter"><div><div class="eyebrow">FIELD REPORT CHRONICLE</div><h1>对局战报</h1></div>
         <div class="page-total"><strong>${matches.length}</strong><span>场最近战报</span></div></div>
       <section class="matches-toolbar notice-sheet enter" aria-label="战报筛选与统计">
         ${matchesSummaryStrip(matches)}
@@ -427,30 +471,30 @@ async function renderMatches(params = new URLSearchParams()) {
               ${icon("search")}
               <input id="matches-search-input" type="search" value="${esc(matchesState.query)}" placeholder="搜选手名、房间号或种子…" autocomplete="off" spellcheck="false">
             </div>
-            <button type="button" class="button button-secondary button-compact" id="matches-refresh-btn">${icon("retry")} 刷新战报</button>
+            <button type="button" class="button button-secondary button-compact" id="matches-refresh-btn">${icon("retry")} 刷新</button>
           </div>
           <div class="matches-filter-row">
             ${matchesFilterBar(matchesState.filter, matches)}
-            <span class="muted" id="matches-count" aria-live="polite">显示 ${visible.length} / ${matches.length} 场</span>
+            <span class="muted mono" id="matches-count" aria-live="polite">${visible.length} / ${matches.length}</span>
           </div>
         </div>
       </section>
-      <div id="matches-board-slot" class="enter">${renderMatchesBody(matches, visible, matchesState.highlightKey)}</div></div>`;
+      <div id="matches-board-slot" class="enter">${renderMatchesBody(matches, visible, matchesState.highlightKey, matchesState.filter)}</div></div>`;
 
     const slot = document.getElementById("matches-board-slot");
     const count = document.getElementById("matches-count");
     const repaint = ({ autoExpand = false } = {}) => {
       const nextVisible = filterMatches(matchesState.cache || [], matchesState.filter, matchesState.query);
       if (slot) {
-        slot.innerHTML = renderMatchesBody(matchesState.cache || [], nextVisible, matchesState.highlightKey);
+        slot.innerHTML = renderMatchesBody(matchesState.cache || [], nextVisible, matchesState.highlightKey, matchesState.filter);
         if (nextVisible.length) {
           bindMatchFeed(slot, buildPublicMetaMap(nextVisible), {
             autoExpandKey: autoExpand ? matchesState.highlightKey : ""
           });
         }
       }
-      if (count) count.textContent = `显示 ${nextVisible.length} / ${(matchesState.cache || []).length} 场`;
-      footStats.textContent = `最近 ${(matchesState.cache || []).length} 场对局已归档 · 显示 ${nextVisible.length} 场`;
+      if (count) count.textContent = `${nextVisible.length} / ${(matchesState.cache || []).length}`;
+      footStats.textContent = `最近 ${(matchesState.cache || []).length} 场对局 · 显示 ${nextVisible.length} 场`;
     };
 
     if (visible.length) {
@@ -644,10 +688,11 @@ function paintProfile(version) {
     <section class="page-section mode-section notice-sheet enter" aria-labelledby="mode-title"><div class="sheet-head"><div class="section-heading section-compact"><div><div class="eyebrow">ROUTES & MODES</div><h2 id="mode-title">不同山路的成绩</h2><p>三大赛制的胜负与胜率分布。</p></div></div></div><div class="perforation" aria-hidden="true"></div>${modeGrid(player)}</section>
     ${preferencePanel(player)}
     <section class="profile-history notice-sheet enter" aria-labelledby="history-title">
-      <div class="sheet-head"><div class="section-heading section-compact"><div><div class="eyebrow">PERSONAL FIELD LOG</div><h2 id="history-title">最近对局</h2><p>点击任意对局即可展开双方逐段群系耗时与技术明细。</p></div>${historyFilters(historyFilter)}</div></div>
+      <div class="sheet-head"><div class="section-heading section-compact"><div><div class="eyebrow">PERSONAL FIELD LOG</div><h2 id="history-title">最近对局</h2></div>${historyFilters(historyFilter)}</div></div>
       <div class="perforation" aria-hidden="true"></div>
-      <div id="history-list">${visibleHistory.length ? `<div class="chronicle-feed">${visibleHistory.map(historyCard).join("")}</div>` : emptyState("还没有符合的对局记录", "去游戏里开一局，第一场胜利就在前面。", '<a class="button button-primary" href="#/leaderboard">返回冲线榜</a>')}</div>
+      <div id="history-list">${visibleHistory.length ? `<div class="mcard-list">${visibleHistory.map((entry) => historyCard(entry, displayName(player))).join("")}</div>` : emptyState("还没有符合的对局记录", "去游戏里开一局，第一场胜利就在前面。", '<a class="button button-primary" href="#/leaderboard">返回冲线榜</a>')}</div>
     </section>`;
+  mountGradeStars(app);
   if (ratedHistory.length) cleanup = mountEloChart(document.getElementById("elo-chart"), ratedHistory);
   if (visibleHistory.length) {
     bindMatchFeed(document.getElementById("history-list"), buildHistoryMetaMap(visibleHistory, player, profileState.steamId));
@@ -666,7 +711,9 @@ function bindProfileToggles() {
         if (next === profileState.pbPlaystyle) return;
         profileState.pbPlaystyle = next;
         syncProfileQuery();
-        document.getElementById("pb-panel").innerHTML = pbBestSection(profileState.player, profileState.pbs, next);
+        const pbPanel = document.getElementById("pb-panel");
+        pbPanel.innerHTML = pbBestSection(profileState.player, profileState.pbs, next);
+        mountGradeStars(pbPanel);
         bindPb();
       });
     });
@@ -683,7 +730,7 @@ function bindProfileToggles() {
       const visible = filterHistory(latestFirst, next);
       const historyList = document.getElementById("history-list");
       historyList.innerHTML = visible.length
-        ? `<div class="chronicle-feed">${visible.map(historyCard).join("")}</div>`
+        ? `<div class="mcard-list">${visible.map((entry) => historyCard(entry, displayName(profileState.player))).join("")}</div>`
         : emptyState("还没有符合的对局记录", "换个筛选看看，或者去游戏里再开一局。", '<a class="button button-primary" href="#/leaderboard">返回冲线榜</a>');
       if (visible.length) {
         bindMatchFeed(historyList, buildHistoryMetaMap(visible, profileState.player, profileState.steamId));
@@ -697,15 +744,100 @@ function bindProfileToggles() {
   });
 }
 
-// ===== 实时在线 =====
+// ===== 实时在线 (含峰顶篝火 SSE 实时对局) =====
 async function renderPresence() {
   const { version, signal } = beginPage("presence", "实时在线");
   loadingPage(4);
 
   let chartCleanup = () => {};
   let timerId = null;
+  let clockTimerId = null;
+  let liveStream = null;
   let lastLoadedAt = 0;
   let refreshing = false;
+  let liveFilter = "all";
+  const expandedLiveIds = new Set();
+  const userToggledLiveIds = new Set();
+  let liveState = { status: "connecting", pauseReason: "", matches: [], curves: new Map(), curveEvents: new Map(), affStats: new Map(), serverClockOffsetMs: 0, lastEventAt: 0 };
+
+  const bindLiveShell = (root) => {
+    const resumeBtn = root.querySelector("#live-resume-btn");
+    if (resumeBtn && !resumeBtn.dataset.bound && liveStream) {
+      resumeBtn.dataset.bound = "1";
+      resumeBtn.addEventListener("click", () => liveStream.resume());
+    }
+    root.querySelectorAll("[data-live-filter]").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.liveFilter || "all";
+        if (next === liveFilter) return;
+        liveFilter = next;
+        paintLive();
+      });
+    });
+  };
+
+  const bindLiveCards = (root) => {
+    mountGradeStars(root);
+    root.querySelectorAll("[data-live-toggle]").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.liveToggle || "";
+        if (!id) return;
+        userToggledLiveIds.add(id);
+        const card = btn.closest(".live-card");
+        const drawer = card ? card.querySelector(".live-splits-drawer") : null;
+        if (expandedLiveIds.has(id)) {
+          expandedLiveIds.delete(id);
+          btn.setAttribute("aria-expanded", "false");
+          if (card) card.classList.remove("is-open");
+          if (drawer) drawer.hidden = true;
+        } else {
+          expandedLiveIds.add(id);
+          btn.setAttribute("aria-expanded", "true");
+          if (card) card.classList.add("is-open");
+          if (drawer) drawer.hidden = false;
+          if (liveStream) liveStream.ensureCurve(id);
+          paintLive();
+        }
+      });
+    });
+  };
+
+  const paintLive = () => {
+    if (isStale(version)) return;
+    const slot = document.getElementById("live-matches-slot");
+    if (!slot) return;
+    const serverNow = liveStream ? liveStream.getServerNow() : Date.now();
+    patchLiveSection(slot, {
+      status: liveState.status,
+      pauseReason: liveState.pauseReason,
+      matches: liveState.matches,
+      curves: liveState.curves,
+      curveEvents: liveState.curveEvents,
+      affStats: liveState.affStats,
+      filter: liveFilter,
+      expandedIds: expandedLiveIds,
+      serverNow,
+      onBindShell: bindLiveShell,
+      onNewCards: bindLiveCards
+    });
+  };
+
+  const tickLiveClocks = () => {
+    if (isStale(version) || document.hidden) return;
+    const slot = document.getElementById("live-matches-slot");
+    if (!slot) return;
+    const now = liveStream ? liveStream.getServerNow() : Date.now();
+    slot.querySelectorAll("[data-live-clock]").forEach((el) => {
+      const start = Number(el.dataset.liveClock);
+      if (Number.isFinite(start) && start > 0) {
+        el.textContent = formatLiveClock(Math.max(0, now - start));
+      }
+    });
+  };
 
   const paintPresence = (summary, trend) => {
     chartCleanup();
@@ -716,6 +848,7 @@ async function renderPresence() {
     if (totalEl) totalEl.textContent = String(integer(summary.online));
     if (slot) {
       slot.innerHTML = `${presenceCard(summary, { showRefresh: true })}${presenceTrend(trend)}`;
+      mountGradeStars(slot);
       const btn = document.getElementById("presence-refresh-btn");
       if (btn) btn.addEventListener("click", () => loadPresence(true));
       if (points.length) {
@@ -761,11 +894,30 @@ async function renderPresence() {
       api("/presence/trend?hours=24", { ttlMs: 15000, signal }).catch(() => ({ hours: 24, points: [] }))
     ]);
     if (isStale(version)) return;
-    app.innerHTML = `<div class="page-masthead enter"><div><div class="eyebrow">LIVE PRESENCE</div><h1>实时在线</h1>
-      <p>此刻有多少攀登者正在 PCSR 的大本营里排队、激战或安静地观战，以及他们各自挂在哪个赛制与天阶。</p></div>
+    app.innerHTML = `<div class="page-masthead enter"><div><div class="eyebrow">LIVE PRESENCE &amp; SUMMIT FIRE</div><h1>实时在线</h1>
+      <p>实时直击全服正在进行的 1v1 同步竞速对局，同时查看大本营当前排队分布与 24 小时在线曲线。</p></div>
       <div class="page-total"><strong id="presence-total-count">${integer(summary.online)}</strong><span>人正在 PCSR 中</span></div></div>
+      <div id="live-matches-slot"></div>
       <div id="presence-body"></div>`;
+    paintLive();
     paintPresence(summary, trend);
+
+    ensureItemAtlas(() => paintLive());
+    liveStream = createLiveMatchStream({
+      onStateChange(next) {
+        liveState = next;
+        // 首次有活跃对局时默认展开焦点首局并预拉服务端曲线历史, 方便观众直达攀登曲线
+        const activeFirst = Array.isArray(next.matches) ? next.matches.find((m) => m && m.id) : null;
+        if (activeFirst && !expandedLiveIds.size && !userToggledLiveIds.has(activeFirst.id)) {
+          expandedLiveIds.add(activeFirst.id);
+        }
+        for (const id of expandedLiveIds) {
+          if (liveStream) liveStream.ensureCurve(id);
+        }
+        paintLive();
+      }
+    });
+    clockTimerId = setInterval(tickLiveClocks, 1000);
 
     timerId = setInterval(() => {
       if (!document.hidden) loadPresence(false);
@@ -779,6 +931,9 @@ async function renderPresence() {
 
     cleanup = () => {
       if (timerId) clearInterval(timerId);
+      if (clockTimerId) clearInterval(clockTimerId);
+      if (liveStream) liveStream.destroy();
+      destroyLiveCurves(document.getElementById("live-matches-slot"));
       document.removeEventListener("visibilitychange", onVisibility);
       chartCleanup();
     };
@@ -791,6 +946,7 @@ async function renderPresence() {
 function renderRules() {
   beginPage("rules", "赛制与规则");
   app.innerHTML = rulesPage();
+  mountGradeStars(app);
   footStats.textContent = "规则与游戏内《PCSR 手册》相同";
   setRefreshed();
 }
@@ -825,4 +981,5 @@ window.addEventListener("hashchange", () => {
   hasNavigated = true;
 });
 mountThemeToggle(document.getElementById("theme-toggle"));
+mountTooltipSystem();
 startRouter(route);

@@ -132,6 +132,10 @@ namespace PeakCSR
             presence.Initialize(cloudClient);
             _coordinator.Presence = presence;
 
+            // 赛中实时赛况旁路推送: 直连 VPS Go SSE 服务, 零 Worker/D1 消耗
+            LiveMatchFeedService liveFeed = go.AddComponent<LiveMatchFeedService>();
+            liveFeed.Initialize(profile);
+
             // 重扫出来的 PB 必须尽早推上云端
             if (rescanRefreshed > 0) ladder.SyncPendingPbs();
 

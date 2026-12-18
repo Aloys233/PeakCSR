@@ -857,6 +857,61 @@ namespace PeakCSR
             return arr.Count > 0 ? arr : null;
         }
 
+        // [[t, p], ...] -> JSON; 点数不足 2 不上送
+        private static JArray BuildCurveArray(long[][] curve)
+        {
+            if (curve == null || curve.Length < 2) return null;
+            JArray arr = new JArray();
+            for (int i = 0; i < curve.Length && i < 400; i++)
+            {
+                long[] pt = curve[i];
+                if (pt == null || pt.Length < 2) continue;
+                arr.Add(new JArray(pt[0], pt[1]));
+            }
+            return arr.Count >= 2 ? arr : null;
+        }
+
+        private static JArray BuildCurveEventsArray(List<ClimbCurveEvent> events)
+        {
+            if (events == null || events.Count == 0) return null;
+            JArray arr = new JArray();
+            for (int i = 0; i < events.Count && i < ClimbCurveTracker.MaxEvents; i++)
+            {
+                ClimbCurveEvent ev = events[i];
+                if (ev == null || string.IsNullOrEmpty(ev.K) || ev.T <= 0) continue;
+                arr.Add(new JObject
+                {
+                    ["k"] = ev.K,
+                    ["t"] = ev.T,
+                    ["p"] = ev.P
+                });
+            }
+            return arr.Count > 0 ? arr : null;
+        }
+
+        private static JObject BuildAffStatsJson(AffStatsDto stats)
+        {
+            if (stats == null) return null;
+            JObject obj = new JObject
+            {
+                ["downs"] = Mathf.Clamp(stats.Downs, 0, 999),
+                ["deaths"] = Mathf.Clamp(stats.Deaths, 0, 999)
+            };
+            if (stats.Aff != null && stats.Aff.Count > 0)
+            {
+                JObject map = new JObject();
+                foreach (KeyValuePair<string, int> kv in stats.Aff)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value > 0)
+                    {
+                        map[kv.Key] = Mathf.Clamp(kv.Value, 0, 99999);
+                    }
+                }
+                if (map.Count > 0) obj["aff"] = map;
+            }
+            return obj;
+        }
+
         private static JArray BuildSplitsArray(List<CloudSplitDto> splits)
         {
             if (splits == null || splits.Count == 0) return null;
@@ -899,9 +954,19 @@ namespace PeakCSR
             string voidReason = request.VoidReason;
             PcsrPlaystyle playstyle = request.Playstyle;
             int seedType = request.SeedType;
+            string biomeCode = request.BiomeCode ?? "";
+            string endReason = request.EndReason ?? "";
+            int[] segmentWeights = request.SegmentWeights;
             bool selfEnteredNadir = request.SelfEnteredNadir;
             bool oppEnteredNadir = request.OppEnteredNadir;
             List<CloudSplitDto> mySplits = request.MySplits;
+            List<CloudSplitDto> oppSplits = request.OppSplits;
+            long[][] myCurve = request.MyCurve;
+            long[][] oppCurve = request.OppCurve;
+            List<ClimbCurveEvent> myEvents = request.MyEvents;
+            List<ClimbCurveEvent> oppEvents = request.OppEvents;
+            AffStatsDto myAffStats = request.MyAffStats;
+            AffStatsDto oppAffStats = request.OppAffStats;
             MatchIntegritySummary integrity = request.Integrity;
 
             string mySteamId = SteamIdentity.GetSteamId64();
@@ -950,9 +1015,39 @@ namespace PeakCSR
                 ["signature"] = sig
             };
 
+            // 群系路线代码 / 精确结束原因 / 真实锚点链段权值 (不参与签名, 仅用于战报与进度条展示)
+            if (!string.IsNullOrEmpty(biomeCode)) payload["biomeCode"] = biomeCode;
+            if (!string.IsNullOrEmpty(endReason)) payload["endReason"] = endReason;
+            if (segmentWeights != null && segmentWeights.Length > 0)
+            {
+                JArray wArr = new JArray();
+                for (int i = 0; i < segmentWeights.Length && i < 8; i++)
+                {
+                    if (segmentWeights[i] > 0) wArr.Add(segmentWeights[i]);
+                }
+                if (wArr.Count > 0) payload["segmentWeights"] = wArr;
+            }
+
             // 分段不参与签名: 伪造分段没有收益 (不影响 ELO), 服务端会做长度与类型钳制
             JArray splitsArr = BuildSplitsArray(mySplits);
             if (splitsArr != null) payload["mySplits"] = splitsArr;
+            // 对手观测分段作为兜底一并上报, 服务端优先采纳对手本人实报
+            JArray oppSplitsArr = BuildSplitsArray(oppSplits);
+            if (oppSplitsArr != null) payload["oppSplits"] = oppSplitsArr;
+
+            // 攀爬曲线同样不参与签名: 仅供网站绘图, 云端会逐点钳制; 对手曲线只作兜底
+            JArray myCurveArr = BuildCurveArray(myCurve);
+            if (myCurveArr != null) payload["myCurve"] = myCurveArr;
+            JArray oppCurveArr = BuildCurveArray(oppCurve);
+            if (oppCurveArr != null) payload["oppCurve"] = oppCurveArr;
+            JArray myEvArr = BuildCurveEventsArray(myEvents);
+            if (myEvArr != null) payload["myEvents"] = myEvArr;
+            JArray oppEvArr = BuildCurveEventsArray(oppEvents);
+            if (oppEvArr != null) payload["oppEvents"] = oppEvArr;
+            JObject myAffObj = BuildAffStatsJson(myAffStats);
+            if (myAffObj != null) payload["myAffStats"] = myAffObj;
+            JObject oppAffObj = BuildAffStatsJson(oppAffStats);
+            if (oppAffObj != null) payload["oppAffStats"] = oppAffObj;
 
             // 完整性摘要 (可选): 云端只做标记, 不据此改分
             JObject integrityJson = BuildIntegrityJson(integrity);

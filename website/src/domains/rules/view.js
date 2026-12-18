@@ -1,5 +1,6 @@
 import { esc } from "../../core/dom.js";
-import { ASCENT_MULTIPLIERS, ascentName, biomeInfo, formatInfo, playstyleInfo, TIERS } from "../../core/game.js";
+import { ASCENT_MULTIPLIERS, biomeInfo, formatInfo, playstyleInfo, TIERS } from "../../core/game.js";
+import { gradePill } from "../../core/grade.js";
 
 export function rulesPage() {
   const formatRows = [0, 1, 2].map((key) => {
@@ -8,8 +9,8 @@ export function rulesPage() {
     return `<tr><td><strong>${esc(info.full)}</strong></td><td>${esc(info.note)}</td><td class="mono">${mult}</td></tr>`;
   }).join("");
 
-  const multRows = [{ value: -1, name: ascentName(-1), mult: 0.75 }, ...ASCENT_MULTIPLIERS.map((mult, index) => ({ value: index, name: ascentName(index), mult }))]
-    .map((row) => `<tr><td>${esc(row.name)}</td><td class="mono">${row.mult.toFixed(2)}x</td></tr>`).join("");
+  const multRows = [{ value: -1, mult: 0.75 }, ...ASCENT_MULTIPLIERS.map((mult, index) => ({ value: index, mult }))]
+    .map((row) => `<tr><td>${gradePill(row.value, { compact: true })}</td><td class="mono">${row.mult.toFixed(2)}x</td></tr>`).join("");
 
   const tierRows = TIERS.map((tier) => `<tr>
     <td><strong style="color:${tier.hex}">${esc(tier.name)}</strong></td>

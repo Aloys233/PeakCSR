@@ -1,6 +1,7 @@
 using System;
 using HarmonyLib;
 using RankedPeak.Live;
+using RankedPeak.Ui;
 using UnityEngine;
 
 namespace PeakCSR
@@ -90,8 +91,12 @@ namespace PeakCSR
                 Vector3? target = ghosts.PositionOf((byte)slot);
                 if (!target.HasValue) return;
 
-                float scroll = Input.GetAxis("Mouse ScrollWheel");
-                if (Mathf.Abs(scroll) > 0.001f) SpectatorFollowZoom.Scroll(scroll);
+                // 聊天输入展开时滚轮用于回滚聊天记录, 避免同时推拉观战视距
+                if (!LiveChatOverlay.TypingActive)
+                {
+                    float scroll = Input.GetAxis("Mouse ScrollWheel");
+                    if (Mathf.Abs(scroll) > 0.001f) SpectatorFollowZoom.Scroll(scroll);
+                }
 
                 // 原方法用的是 FollowOffset = (0, 4, -9), 这里后向分量可滚轮缩放, 高度改用 FollowHeight
                 float distance = SpectatorFollowZoom.Offset;

@@ -79,6 +79,9 @@ namespace PeakCSR
         public int LevelIndex;
         public string InviteCode = "";
         public bool IsRatedMatch = true;
+        // 显式房间可见性标志: 私密邀请房 (CreatePrivate1v1Room 等) 严禁推送到公开实时观战流;
+        // 与 IsRatedMatch 正交, 公开不计分局仍可公开观战
+        public bool IsPrivateLobby;
         // 玩法维度: 与赛制/天阶正交, 参与匹配隔离与 ELO 倍率
         public PcsrPlaystyle Playstyle = PcsrPlaystyle.Standard;
 
@@ -451,6 +454,9 @@ namespace PeakCSR
         // 本局给出结论的时刻 (完赛/判负/作废都会写)
         // 用途: 结算后的强制回城兜底, 与是否已经退房无关
         public float SettledAt = -1f;
+        // 权威结算结论: 由 MatchSettlementService.ConcludeMatchInternal 写入, 供实时观战终局与战报保持完全一致
+        public string SettledWinnerSteamId = "";
+        public string SettledEndReason = "";
 
         // ===== 自定义规则降级 =====
         // 房间被检出非原版规则时, 本局强制降为不计分 (仍正常跑图与显示胜负)
@@ -471,6 +477,13 @@ namespace PeakCSR
 
         // ===== 本局分段与数据采集 =====
         public readonly SplitTracker Splits = new SplitTracker();
+        // 本局双方攀爬曲线 (进度-时间), 随战报上送供网站绘制
+        public readonly ClimbCurveTracker Curves = new ClimbCurveTracker();
+        // 本局异常状态累计与昏迷/死亡计数 (随实时心跳与战报上送)
+        public readonly AfflictionStatsTracker AffStats = new AfflictionStatsTracker();
+        private bool _curveLastOppDown;
+        private int _curveLastSelfDeaths;
+        private int _curveLastOppDeaths;
         // 赛段规划 (由 SessionSegmentPlanner 承担)
         private readonly SessionSegmentPlanner _segmentPlanner;
         // 服务端快照同步 (由 SessionRaceSync 承担)
@@ -701,6 +714,12 @@ namespace PeakCSR
         // 重开一局时的运行态重置 (单局对象复用但地图换了, 进度基准必须重新起算)
         public void ResetForNewRace()
         {
+            // 曲线与异常统计按局隔离: 换图重开后新局从零采样
+            Curves.Clear();
+            AffStats.Clear();
+            _curveLastOppDown = false;
+            _curveLastSelfDeaths = 0;
+            _curveLastOppDeaths = 0;
             // 换局后段边界必须重新登记, 旧快照属于上一张图
             _segmentPlanner.ResetForNewRace();
 
@@ -740,8 +759,10 @@ namespace PeakCSR
             OppDeaths = 0;
             OpponentLastPacketAt = -1f;
             RoomClosingAnnounced = false;
-            // 换图/重开一局: 上一局的结算时刻不能留到新一局
+            // 换图/重开一局: 上一局的结算时刻与结论不能留到新一局
             SettledAt = -1f;
+            SettledWinnerSteamId = "";
+            SettledEndReason = "";
             OpponentHeartbeatStaleSince = -1f;
             OpponentHeartbeatStaleProbeCount = 0;
             NextHeartbeatStaleCheck = 0f;
@@ -782,6 +803,43 @@ namespace PeakCSR
         // 且 RaceService 开赛时会调 ResyncStart 把计时起点对齐到同一时刻,
         // 所以 (当前墙钟 - MatchStartTime) 是本机真实经过的时间, 可信度高于 RaceTimer
         private const long TimerTamperToleranceMs = 10000L;
+
+        // 采样双方当前进度到攀爬曲线 (仅 Running 阶段; 由房间快照同步每次调用)
+        // 过滤与 ApplySelfProgress 同口径: 未完赛却报 100% 的帧是旧版强制值污染, 不入曲线;
+        // 已完赛一方的终点由结算时 Seal*Finish 用权威用时补写
+        public void RecordClimbSamples(RaceParticipant self, RaceParticipant opp)
+        {
+            if (State != CsMatchState.Running || MatchStartTime < 0f) return;
+            long elapsed = WallClockElapsedMs();
+            if (elapsed <= 0L) return;
+
+            if (self != null && self.State != "finished"
+                && !(SelfProgress >= 0.999f && MyBestProgress < 0.999f))
+            {
+                Curves.RecordSelf(elapsed, SelfProgress);
+            }
+            if (opp != null && opp.State != "finished"
+                && !(OpponentProgress >= 0.999f && OppBestProgress < 0.999f))
+            {
+                Curves.RecordOpp(elapsed, OpponentProgress);
+            }
+            if (SelfDeaths > _curveLastSelfDeaths)
+            {
+                _curveLastSelfDeaths = SelfDeaths;
+                Curves.RecordSelfEvent("death", elapsed, SelfProgress);
+            }
+            if (OppDeaths > _curveLastOppDeaths)
+            {
+                _curveLastOppDeaths = OppDeaths;
+                Curves.RecordOppEvent("death", elapsed, OpponentProgress);
+            }
+            if (OpponentDown && !_curveLastOppDown)
+            {
+                Curves.RecordOppEvent("down", elapsed, OpponentProgress);
+            }
+            _curveLastOppDown = OpponentDown;
+            AffStats.ObserveOpp(OpponentDown, OppDeaths);
+        }
 
         // 本机从开赛到现在实际经过的墙钟毫秒; 尚未开赛返回 0
         public long WallClockElapsedMs()

@@ -7,6 +7,8 @@
 }
 
 :root {
+  color-scheme: dark;
+
   /* Primitive palette — twilight rock, paper and sunrise */
   --sky-top: #040817;
   --sky-low: #142046;
@@ -15,11 +17,12 @@
   --inset: #1d2337;
   --inset-hi: #262e47;
   --ink: #eef0f6;
-  --dim: #9aa1b5;
-  --faint: #7f879e;
+  --dim: #a1a9be;
+  --faint: #8f98b2;
   --rule: rgba(238, 240, 246, .14);
   --accent: #ff7a0f;
   --accent-hi: #ff9a45;
+  --accent-ink: #17111a;
   --band: #3d63d6;
   --band-hi: #5b80f0;
   --live: #4ade80;
@@ -41,6 +44,98 @@
   --interactive-hover: var(--accent-hi);
   --success: var(--live);
   --danger: var(--loss);
+
+  /* Atmosphere & surface accents (dark) */
+  --page-glow: rgba(61, 99, 214, .24);
+  --bg-pattern-opacity: .16;
+  --contour-stroke: rgba(130, 147, 188, .22);
+  --scanline-color: rgba(238, 240, 246, .025);
+  --bg-silhouette: rgba(20, 32, 70, .2);
+  --selection-bg: rgba(255, 122, 15, .32);
+  --header-bg: rgba(4, 8, 23, .91);
+  --header-border: rgba(238, 240, 246, .09);
+  --footer-fade: rgba(19, 24, 40, .45);
+  --footer-card-bg: rgba(19, 24, 40, .35);
+  --footer-link-bg: rgba(19, 24, 40, .3);
+  --footer-link-hover-bg: rgba(41, 107, 230, .18);
+  --btn-primary-shadow: rgba(255, 122, 15, .16);
+  --live-glow: rgba(74, 222, 128, .45);
+  --live-ring: rgba(74, 222, 128, .16);
+  --live-strip-border: rgba(74, 222, 128, .2);
+  --live-strip-bg: rgba(74, 222, 128, .055);
+  --podium-1-glow: rgba(242, 183, 5, .11);
+  --table-head-bg: linear-gradient(90deg, rgba(61, 99, 214, .88), rgba(61, 99, 214, .58));
+  --table-head-border: rgba(255, 255, 255, .08);
+  --table-head-ink: #dce5ff;
+  --row-hover-bg: rgba(29, 35, 55, .35);
+  --pill-won-bg: rgba(74, 222, 128, .12);
+  --pill-lost-bg: rgba(255, 107, 92, .12);
+  --tag-bg: rgba(255, 255, 255, .03);
+  --tag-format-border: rgba(91, 128, 240, .4);
+  --tag-format-ink: #c2d1ff;
+  --tag-format-bg: rgba(61, 99, 214, .16);
+  --tag-pure-border: rgba(255, 154, 69, .5);
+  --tag-pure-bg: rgba(255, 122, 15, .12);
+  --tag-warn-border: rgba(242, 183, 5, .45);
+  --tag-warn-bg: rgba(242, 183, 5, .1);
+  --duel-card-bg: rgba(19, 24, 40, .62);
+  --podium-hover-shadow: 0 18px 38px rgba(0, 0, 0, .36);
+  --subtable-head-bg: rgba(61, 99, 214, .16);
+  --rule-notes-bg: rgba(29, 35, 55, .4);
+  --winrate-loss-bg: rgba(255, 107, 92, .35);
+  --history-win-edge: rgba(74, 222, 128, .5);
+  --history-loss-edge: rgba(255, 107, 92, .5);
+  --history-void-edge: rgba(154, 161, 181, .4);
+  --empty-bg: rgba(19, 24, 40, .5);
+  --error-border: rgba(255, 107, 92, .35);
+  --shimmer-color: rgba(238, 240, 246, .055);
+
+  /* Tier & biome colors (dark) */
+  --tier-sherpa: #C084FC;
+  --tier-alpinist: #55FFFF;
+  --tier-climber: #55FF55;
+  --tier-hiker: #FFAA00;
+  --tier-scout: #FFFFFF;
+  --tier-tenderfoot: #AAAAAA;
+  --biome-0: #F2C14E;
+  --biome-1: #3FB56B;
+  --biome-2: #9B6B4F;
+  --biome-3: #8ECAE6;
+  --biome-4: #E07A3F;
+  --biome-5: #D7263D;
+  --biome-6: #9D3031;
+  --biome-7: #7B5EA7;
+  --biome-8: #8590A7;
+  --biome-9: #5B80F0;
+  --biome-10: #889FF5;
+
+  /* Hero & charts (dark) */
+  --hero-border: rgba(238, 240, 246, .12);
+  --hero-bg: linear-gradient(155deg, var(--sky-low) 0%, #0c1531 52%, var(--sky-top) 100%);
+  --hero-dots: rgba(238, 240, 246, .8);
+  --hero-dots-opacity: .28;
+  --hero-desc: #b5bdd0;
+  --hero-metrics-bg: rgba(4, 8, 23, .62);
+  --hero-metrics-bg-mobile: rgba(4, 8, 23, .8);
+  --hero-metric-rule: rgba(238, 240, 246, .2);
+  --hero-metric-label: #aeb7cb;
+  --mtn-back: #1d2a50;
+  --mtn-mid: #111c39;
+  --mtn-front: #0a1128;
+  --mtn-snow: #b8c2d7;
+  --mtn-snow-opacity: .82;
+  --mtn-contour: #8293bc;
+  --mtn-contour-opacity: .18;
+  --mtn-flag: var(--accent-hi);
+  --summit-head-bg: linear-gradient(110deg, rgba(61, 99, 214, .2), transparent);
+  --tooltip-bg: var(--inset-hi);
+  --tooltip-border: rgba(255, 154, 69, .35);
+  --chart-grid: rgba(238, 240, 246, .09);
+  --chart-guide: rgba(238, 240, 246, .35);
+  --chart-elo-fill-top: rgba(255, 122, 15, .25);
+  --chart-elo-fill-bottom: rgba(255, 122, 15, 0);
+  --chart-live-fill-top: rgba(74, 222, 128, .22);
+  --chart-live-fill-bottom: rgba(74, 222, 128, 0);
 
   /* Component tokens */
   --shadow: 0 18px 50px rgba(0, 0, 0, .34);
@@ -68,6 +163,123 @@
   --ease-out: cubic-bezier(.22, 1, .36, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root { color-scheme: dark; }
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Alpine morning daylight palette */
+  --sky-top: #f2f5fa;
+  --sky-low: #dce7fa;
+  --paper: #ffffff;
+  --paper-edge: #f5f8fd;
+  --inset: #ebf0f8;
+  --inset-hi: #dfe7f4;
+  --ink: #121a2f;
+  --dim: #44516b;
+  --faint: #55627b;
+  --rule: rgba(18, 26, 47, .14);
+  --accent: #c44d00;
+  --accent-hi: #a63f00;
+  --accent-ink: #ffffff;
+  --band: #2f57cb;
+  --band-hi: #4770e3;
+  --live: #15803d;
+  --loss: #dc2626;
+  --gold: #b47800;
+  --silver: #5b697c;
+  --bronze: #a4571c;
+
+  /* Atmosphere & surface accents (light) */
+  --page-glow: rgba(71, 112, 227, .14);
+  --bg-pattern-opacity: .28;
+  --contour-stroke: rgba(71, 112, 227, .16);
+  --scanline-color: rgba(18, 26, 47, .018);
+  --bg-silhouette: rgba(71, 112, 227, .08);
+  --selection-bg: rgba(232, 98, 0, .2);
+  --header-bg: rgba(242, 245, 250, .88);
+  --header-border: rgba(18, 26, 47, .1);
+  --footer-fade: rgba(220, 231, 250, .48);
+  --footer-card-bg: rgba(255, 255, 255, .75);
+  --footer-link-bg: rgba(255, 255, 255, .82);
+  --footer-link-hover-bg: rgba(47, 87, 203, .1);
+  --btn-primary-shadow: rgba(232, 98, 0, .22);
+  --live-glow: rgba(21, 128, 61, .35);
+  --live-ring: rgba(21, 128, 61, .16);
+  --live-strip-border: rgba(21, 128, 61, .24);
+  --live-strip-bg: rgba(21, 128, 61, .07);
+  --podium-1-glow: rgba(217, 146, 0, .12);
+  --table-head-bg: linear-gradient(90deg, #2f57cb, #4b72e0);
+  --table-head-border: rgba(255, 255, 255, .18);
+  --table-head-ink: #f4f7ff;
+  --row-hover-bg: rgba(235, 240, 248, .65);
+  --pill-won-bg: rgba(21, 128, 61, .11);
+  --pill-lost-bg: rgba(220, 38, 38, .1);
+  --tag-bg: rgba(18, 26, 47, .04);
+  --tag-format-border: rgba(47, 87, 203, .3);
+  --tag-format-ink: #274bb6;
+  --tag-format-bg: rgba(47, 87, 203, .1);
+  --tag-pure-border: rgba(232, 98, 0, .38);
+  --tag-pure-bg: rgba(232, 98, 0, .1);
+  --tag-warn-border: rgba(180, 120, 0, .38);
+  --tag-warn-bg: rgba(217, 146, 0, .12);
+  --duel-card-bg: #ffffff;
+  --podium-hover-shadow: 0 14px 30px rgba(18, 26, 47, .12);
+  --subtable-head-bg: rgba(47, 87, 203, .09);
+  --rule-notes-bg: rgba(235, 240, 248, .75);
+  --winrate-loss-bg: rgba(220, 38, 38, .28);
+  --history-win-edge: rgba(21, 128, 61, .55);
+  --history-loss-edge: rgba(220, 38, 38, .55);
+  --history-void-edge: rgba(107, 120, 146, .45);
+  --empty-bg: rgba(255, 255, 255, .75);
+  --error-border: rgba(220, 38, 38, .35);
+  --shimmer-color: rgba(18, 26, 47, .055);
+
+  /* Tier & biome colors (light — WCAG AA >= 4.5:1 on white, tinted chips & inset) */
+  --tier-sherpa: #7e22ce;
+  --tier-alpinist: #0369a1;
+  --tier-climber: #15803d;
+  --tier-hiker: #9a4f00;
+  --tier-scout: #334155;
+  --tier-tenderfoot: #475569;
+  --biome-0: #855b00;
+  --biome-1: #156f3c;
+  --biome-2: #73462d;
+  --biome-3: #0f658c;
+  --biome-4: #a3460f;
+  --biome-5: #b3192d;
+  --biome-6: #8c2627;
+  --biome-7: #5c4087;
+  --biome-8: #4b576e;
+  --biome-9: #2b50bd;
+  --biome-10: #3e55b8;
+
+  /* Hero & charts (light) */
+  --hero-border: rgba(18, 26, 47, .12);
+  --hero-bg: linear-gradient(155deg, #d7e5fc 0%, #eaf1fc 52%, #f7f9fd 100%);
+  --hero-dots: rgba(47, 87, 203, .38);
+  --hero-dots-opacity: .26;
+  --hero-desc: #3d4b66;
+  --hero-metrics-bg: rgba(255, 255, 255, .78);
+  --hero-metrics-bg-mobile: rgba(255, 255, 255, .9);
+  --hero-metric-rule: rgba(18, 26, 47, .16);
+  --hero-metric-label: #4c5973;
+  --mtn-back: #bccde9;
+  --mtn-mid: #9db6de;
+  --mtn-front: #819fce;
+  --mtn-snow: #ffffff;
+  --mtn-snow-opacity: .92;
+  --mtn-contour: #4770e3;
+  --mtn-contour-opacity: .16;
+  --mtn-flag: var(--accent);
+  --summit-head-bg: linear-gradient(110deg, rgba(47, 87, 203, .11), transparent);
+  --tooltip-bg: #ffffff;
+  --tooltip-border: rgba(232, 98, 0, .38);
+  --chart-grid: rgba(18, 26, 47, .1);
+  --chart-guide: rgba(18, 26, 47, .35);
+  --chart-elo-fill-top: rgba(232, 98, 0, .2);
+  --chart-elo-fill-bottom: rgba(232, 98, 0, 0);
+  --chart-live-fill-top: rgba(21, 128, 61, .2);
+  --chart-live-fill-bottom: rgba(21, 128, 61, 0);
+
+  --shadow: 0 18px 42px rgba(18, 26, 47, .1);
+  --shadow-soft: 0 8px 22px rgba(18, 26, 47, .07);
 }

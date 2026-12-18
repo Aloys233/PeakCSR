@@ -1,4 +1,5 @@
 // D1 players 表操作封装与表驱动列映射 (取代 worker.js 里的 if(format) 分支树)
+import { sanitizePlayerName } from "../domain/nickname.js";
 
 export const PLAYER_COLUMNS = [
   "steam_id",
@@ -122,14 +123,24 @@ export async function playerSnapshot(db, steamId) {
 // 建档时数据库列不能留空, 但也不能把占位名当作"玩家真名"存进去。
 // 统一存 "Player" 作为初始值, 之后被真实名字覆盖时才有意义。
 function safeInsertName(name) {
-  const n = String(name || "")
-    .trim()
-    .slice(0, 32);
-  return n || "Player";
+  return sanitizePlayerName(name, "Player");
+}
+
+// 查不到真名时的短负缓存: 防止永远无历史真名的占位账号在每次打开历史/档案时重复查战报表
+const REPAIR_MISS_TTL_MS = 5 * 60 * 1000;
+const _repairMissCache = new Map();
+
+// 新战报/档案/后台写入了该玩家的真实名时主动清掉负缓存, 让下一次读取立即可见
+export function invalidateNameRepairCache(steamId) {
+  if (steamId) _repairMissCache.delete(String(steamId));
 }
 
 // 玩家名被占位名污染后的自愈: 从历史战报里找回真名。
 export async function repairPlaceholderName(db, steamId) {
+  const now = Date.now();
+  const missAt = _repairMissCache.get(steamId);
+  if (missAt && now - missAt < REPAIR_MISS_TTL_MS) return null;
+
   try {
     const row = await db.prepare("SELECT player_name FROM players WHERE steam_id = ?").bind(steamId).first();
     if (!row || !isPlaceholderName(row.player_name)) return null;
@@ -159,7 +170,15 @@ export async function repairPlaceholderName(db, steamId) {
       name = opp && opp.n ? String(opp.n).trim() : "";
     }
 
-    if (!name || isPlaceholderName(name)) return null;
+    if (!name || isPlaceholderName(name)) {
+      _repairMissCache.set(steamId, now);
+      if (_repairMissCache.size > 1000) {
+        const oldest = _repairMissCache.keys().next();
+        if (!oldest.done) _repairMissCache.delete(oldest.value);
+      }
+      return null;
+    }
+    _repairMissCache.delete(steamId);
     await db.prepare("UPDATE players SET player_name = ? WHERE steam_id = ?").bind(name.slice(0, 32), steamId).run();
     console.log(`[players] 已从战报恢复玩家名 steamId=${steamId} -> ${name}`);
     return name;

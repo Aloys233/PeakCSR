@@ -102,6 +102,10 @@ export async function readJsonBody(request, maxBytes = DEFAULT_MAX_BODY_BYTES) {
   return parsed;
 }
 
+export function isValidSteamId(v) {
+  return /^\d{17}$/.test(String(v || "").trim());
+}
+
 export function clamp01(v) {
   const n = Number(v);
   if (!isFinite(n)) return 0;

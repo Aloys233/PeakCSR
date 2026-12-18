@@ -23,23 +23,36 @@ export function playstyleInfo(key) {
 
 // 顺序与客户端 PcsrBiomes.All 完全一致
 export const BIOMES = [
-  { index: 0, name: "海岸", en: "SHORE", sig: "S", hex: "#F2C14E" },
-  { index: 1, name: "雨林", en: "TROPICS", sig: "T", hex: "#3FB56B" },
-  { index: 2, name: "森蕈", en: "ROOTS", sig: "R", hex: "#9B6B4F" },
-  { index: 3, name: "雪山", en: "ALPINE", sig: "A", hex: "#8ECAE6" },
-  { index: 4, name: "方山", en: "MESA", sig: "M", hex: "#E07A3F" },
-  { index: 5, name: "火山", en: "CALDERA", sig: "V", hex: "#D7263D" },
-  { index: 6, name: "熔炉", en: "THE KILN", sig: "K", hex: "#9D3031" },
-  { index: 7, name: "雾沼", en: "GLOOM", sig: "G", hex: "#7B5EA7" },
-  { index: 8, name: "城塞", en: "THE CITADEL", sig: "W", hex: "#8590A7" },
-  { index: 9, name: "顶峰", en: "PEAK", sig: "P", hex: "#5B80F0" },
-  { index: 10, name: "天底", en: "NADIR", sig: "N", hex: "#889FF5" }
+  { index: 0, name: "海岸", en: "SHORE", sig: "S", hex: "var(--biome-0)" },
+  { index: 1, name: "雨林", en: "TROPICS", sig: "T", hex: "var(--biome-1)" },
+  { index: 2, name: "森蕈", en: "ROOTS", sig: "R", hex: "var(--biome-2)" },
+  { index: 3, name: "雪山", en: "ALPINE", sig: "A", hex: "var(--biome-3)" },
+  { index: 4, name: "方山", en: "MESA", sig: "M", hex: "var(--biome-4)" },
+  { index: 5, name: "火山", en: "CALDERA", sig: "V", hex: "var(--biome-5)" },
+  { index: 6, name: "熔炉", en: "THE KILN", sig: "K", hex: "var(--biome-6)" },
+  { index: 7, name: "雾沼", en: "GLOOM", sig: "G", hex: "var(--biome-7)" },
+  { index: 8, name: "城塞", en: "THE CITADEL", sig: "W", hex: "var(--biome-8)" },
+  { index: 9, name: "顶峰", en: "PEAK", sig: "P", hex: "var(--biome-9)" },
+  { index: 10, name: "天底", en: "NADIR", sig: "N", hex: "var(--biome-10)" }
 ];
 
 const BIOME_MAP = new Map(BIOMES.map((biome) => [biome.index, biome]));
+const BIOME_KEY_MAP = new Map();
+for (const biome of BIOMES) {
+  BIOME_KEY_MAP.set(biome.en.toUpperCase(), biome);
+  BIOME_KEY_MAP.set(biome.en.toUpperCase().replace(/^THE\s+/, ""), biome);
+  BIOME_KEY_MAP.set(biome.sig.toUpperCase(), biome);
+}
+BIOME_KEY_MAP.set("SUMMIT", BIOMES[9]);
 
 export function biomeInfo(index) {
   return BIOME_MAP.get(Number(index)) || null;
+}
+
+export function biomeByKey(key) {
+  const norm = String(key || "").trim().toUpperCase().replace(/_/g, " ");
+  if (!norm) return null;
+  return BIOME_KEY_MAP.get(norm) || BIOME_KEY_MAP.get(norm.replace(/^THE\s+/, "")) || null;
 }
 
 export function biomeLabel(index) {
@@ -72,19 +85,19 @@ export function ascentShort(ascent) {
   return `天阶${n}`;
 }
 
-// 段位定义 (阈值与主题色与 TierCatalog.cs 对齐)
+// 段位定义 (阈值与主题色与 TierCatalog.cs 对齐; 颜色走 CSS 令牌以兼顾深/浅双主题高对比度)
 export const TIERS = [
-  { key: "sherpa", name: "夏尔巴", floor: 2000, div2: 2000, div3: 2000, noDivision: true, hex: "#C084FC" },
-  { key: "alpinist", name: "登山家", floor: 1500, div2: 1650, div3: 1800, hex: "#55FFFF" },
-  { key: "climber", name: "攀岩者", floor: 1200, div2: 1300, div3: 1400, hex: "#55FF55" },
-  { key: "hiker", name: "徒步者", floor: 900, div2: 1000, div3: 1100, hex: "#FFAA00" },
-  { key: "scout", name: "侦察兵", floor: 600, div2: 700, div3: 800, hex: "#FFFFFF" },
-  { key: "tenderfoot", name: "初学者", floor: 0, div2: 400, div3: 500, hex: "#AAAAAA" }
+  { key: "sherpa", name: "夏尔巴", floor: 2000, div2: 2000, div3: 2000, range: "2000+", div: "顶级段位，不细分", noDivision: true, hex: "var(--tier-sherpa)" },
+  { key: "alpinist", name: "登山家", floor: 1500, div2: 1650, div3: 1800, range: "1500–1999", div: "I 1500 / II 1650 / III 1800", hex: "var(--tier-alpinist)" },
+  { key: "climber", name: "攀岩者", floor: 1200, div2: 1300, div3: 1400, range: "1200–1499", div: "I 1200 / II 1300 / III 1400", hex: "var(--tier-climber)" },
+  { key: "hiker", name: "徒步者", floor: 900, div2: 1000, div3: 1100, range: "900–1199", div: "I 900 / II 1000 / III 1100", hex: "var(--tier-hiker)" },
+  { key: "scout", name: "侦察兵", floor: 600, div2: 700, div3: 800, range: "600–899", div: "I 600 / II 700 / III 800", hex: "var(--tier-scout)" },
+  { key: "tenderfoot", name: "初学者", floor: 0, div2: 400, div3: 500, range: "0–599", div: "I 0 / II 400 / III 500", hex: "var(--tier-tenderfoot)" }
 ];
 
 export function tierInfo(tier) {
   if (!tier || typeof tier !== "object") {
-    return { name: "尚未定段", key: "", hex: "#AAAAAA", subdivision: "" };
+    return { name: "尚未定段", key: "", hex: "var(--tier-tenderfoot)", subdivision: "" };
   }
   const key = String(tier.key || "").toLowerCase();
   const def = TIERS.find((item) => item.key === key) || TIERS[TIERS.length - 1];
@@ -97,10 +110,13 @@ export function tierInfo(tier) {
   };
 }
 
-export function tierColorFromElo(elo) {
+export function tierFromElo(elo) {
   const value = Number(elo) || 0;
-  const def = TIERS.find((item) => value >= item.floor) || TIERS[TIERS.length - 1];
-  return def.hex;
+  return TIERS.find((item) => value >= item.floor) || TIERS[TIERS.length - 1];
+}
+
+export function tierColorFromElo(elo) {
+  return tierFromElo(elo).hex;
 }
 
 // 难度倍率 (shared/rating-rules.json)
@@ -137,6 +153,10 @@ const VERIFY_LABELS = {
   client_void: "客户端申报作废",
   integrity_blocked: "完整性拦截",
   not_pcsr_room: "非 PCSR 排位房",
+  unrated_pcsr_room: "非计分私密房",
+  room_ruleset_mismatch: "赛制与房间魔数不符",
+  ruleset_mismatch: "双方赛制参数冲突",
+  opponent_reported_void: "对手申报作废",
   custom_rules_blocked: "自定义规则拦截",
   upstream_timeout: "上游超时"
 };

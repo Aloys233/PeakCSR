@@ -126,33 +126,23 @@ export function computeProgressModifier(
 
 // ===== Anti-Boost (方案 1.2.4 修复: 云端结算补齐与客户端一致的防刷分) =====
 // 判定顺序与客户端 AntiBoostPolicy.Evaluate 严格一致:
-//   未计分 → 自战 → 分差 → 频次
-// freqSource: 查询 settled_matches 中该玩家近 30 分钟与同一对手的交手次数
+//   频次上限(>=3 -> 0) → 分差(>gapThreshold -> gapWeight) → 第3局衰减(==2 -> repeatWeight) → 1.0
+// freqSource: 查询 settled_matches 中双方近 30 分钟的交手次数 (对称条件, 一次查询即可)
 export async function evaluateAntiBoostWeight(db, winnerId, loserId, winnerElo, loserElo) {
   const ab = rules.antiBoost;
+  const recentCount = await countRecentEncounters(db, winnerId, loserId, ab.windowMinutes);
+  const gap = Math.abs(winnerElo - loserElo);
 
-  // 分差减半: 双方分差超过阈值时只给一半权重 (双方各自的判定基于各自视角)
-  // 与客户端一致: 谁的视角分差超阈值, 谁就减半
-  const winGap = Math.abs(winnerElo - loserElo);
-  let winnerWeight = 1.0;
-  let loserWeight = 1.0;
-  if (winGap > ab.gapThreshold) {
-    winnerWeight = ab.gapWeight;
-    loserWeight = ab.gapWeight;
+  let weight = 1.0;
+  if (recentCount >= ab.maxRecentAgainstSameOpponent) {
+    weight = 0.0;
+  } else if (gap > ab.gapThreshold) {
+    weight = ab.gapWeight;
+  } else if (recentCount === 2) {
+    weight = ab.repeatWeight;
   }
 
-  // 同对手频次衰减: 各自查询自己近 30 分钟内与对手的交手次数 (不含本局)
-  const [winCount, loseCount] = await Promise.all([
-    countRecentEncounters(db, winnerId, loserId, ab.windowMinutes),
-    countRecentEncounters(db, loserId, winnerId, ab.windowMinutes),
-  ]);
-
-  if (winCount >= ab.maxRecentAgainstSameOpponent) winnerWeight = 0.0;
-  else if (winCount === 2) winnerWeight = ab.repeatWeight;
-  if (loseCount >= ab.maxRecentAgainstSameOpponent) loserWeight = 0.0;
-  else if (loseCount === 2) loserWeight = ab.repeatWeight;
-
-  return { winnerWeight, loserWeight };
+  return { winnerWeight: weight, loserWeight: weight };
 }
 
 // 查询 settled_matches: 该玩家作为胜方或败方、对手为 opponentId 的近期结算次数
@@ -195,6 +185,98 @@ export function computeSettlement(winPlayer, losePlayer, format, ascent, route, 
     loseK,
     winIsPlacement,
     loseIsPlacement,
+  };
+}
+
+// 统一的完整 ELO 结算纯函数 (db/settlement.js 与 handlers/admin.js preview 共用, 避免两处漂移)
+export function calculateSettlementOutcome(
+  winPlayer,
+  losePlayer,
+  format,
+  ascent,
+  route,
+  winnerProgress,
+  loserProgress,
+  weights,
+  playstyle = 0,
+  winnerEnteredNadir = false,
+  loserEnteredNadir = false,
+) {
+  const s = computeSettlement(winPlayer, losePlayer, format, ascent, route, playstyle);
+  const winWeight = weights.winnerWeight;
+  const loseWeight = weights.loserWeight;
+  const mult = s.mult;
+
+  const winMin = getMinWinDelta(format, ascent, winPlayer.elo);
+  const loseMin = scaleMinLoseDelta(getMinLoseDelta(format), loseWeight);
+
+  let winBase = Math.round(s.winK * (1.0 - s.winExpected) * (winWeight * mult));
+  let loseBase = Math.round(s.loseK * (0.0 - s.loseExpected) * (loseWeight * mult));
+  if (winWeight > 0.01) winBase = Math.max(winMin, winBase);
+  if (loseWeight > 0.01 && loseBase > -1) loseBase = -1;
+
+  const winBonus =
+    winWeight > 0.01
+      ? computeProgressModifier(
+          1.0,
+          winnerProgress,
+          loserProgress,
+          format,
+          ascent,
+          s.winIsPlacement,
+          winWeight,
+          winPlayer.elo,
+          winnerEnteredNadir,
+          loserEnteredNadir,
+        )
+      : 0;
+  const loseBonus =
+    loseWeight > 0.01
+      ? computeProgressModifier(
+          0.0,
+          loserProgress,
+          winnerProgress,
+          format,
+          ascent,
+          s.loseIsPlacement,
+          loseWeight,
+          losePlayer.elo,
+          loserEnteredNadir,
+          winnerEnteredNadir,
+        )
+      : 0;
+
+  let winDelta = winBase + winBonus;
+  let loseDelta = loseBase + loseBonus;
+
+  if (winWeight > 0.01) winDelta = Math.max(winMin, winDelta);
+  if (loseWeight > 0.01) loseDelta = Math.min(-loseMin, loseDelta);
+
+  const clampMin = rules.elo.clampMin;
+  const clampMax = rules.elo.clampMax;
+  const clampElo = (v) => Math.max(clampMin, Math.min(clampMax, v));
+
+  const newWinElo = clampElo(winPlayer.elo + winDelta);
+  const newLoseElo = clampElo(losePlayer.elo + loseDelta);
+
+  return {
+    mult,
+    winK: s.winK,
+    loseK: s.loseK,
+    winIsPlacement: s.winIsPlacement,
+    loseIsPlacement: s.loseIsPlacement,
+    winWeight,
+    loseWeight,
+    winMin,
+    loseMin,
+    winBase,
+    loseBase,
+    winBonus,
+    loseBonus,
+    newWinElo,
+    newLoseElo,
+    winAppliedDelta: newWinElo - winPlayer.elo,
+    loseAppliedDelta: newLoseElo - losePlayer.elo,
   };
 }
 

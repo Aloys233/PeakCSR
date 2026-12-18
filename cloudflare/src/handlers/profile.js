@@ -1,15 +1,21 @@
 // 玩家档案: GET 单人档案 / POST 自选偏好与昵称
-import { jsonResp, parseMaybeInt } from "../lib/http.js";
+import { jsonResp, parseMaybeInt, isValidSteamId } from "../lib/http.js";
 import { sha256Hex16, SHARED_SALT } from "../lib/crypto.js";
-import { sanitizeNickname, NICK_COOLDOWN_MS } from "../domain/nickname.js";
+import { sanitizeNickname, sanitizePlayerName, NICK_COOLDOWN_MS } from "../domain/nickname.js";
 import { derivePreferences, normalizeCountry } from "../domain/preferences.js";
 import { describeTier } from "../domain/tier.js";
-import { PLAYER_COLUMNS, getOrCreatePlayer, isPlaceholderName, repairPlaceholderName } from "../db/players.js";
+import {
+  PLAYER_COLUMNS,
+  getOrCreatePlayer,
+  isPlaceholderName,
+  repairPlaceholderName,
+  invalidateNameRepairCache,
+} from "../db/players.js";
 import { clampSeedElo } from "../domain/rating.js";
 
 export async function handleProfile(url, env) {
   const steamId = (url.searchParams.get("steamId") || "").trim();
-  if (!steamId) return jsonResp({ ok: false, error: "Missing steamId" }, 400);
+  if (!isValidSteamId(steamId)) return jsonResp({ ok: false, error: "Invalid steamId" }, 400);
 
   let row = await env.DB.prepare("SELECT " + PLAYER_COLUMNS + ", updated_at FROM players WHERE steam_id = ?")
     .bind(steamId)
@@ -63,7 +69,7 @@ export async function handleProfileUpdate(body, env) {
   const signature = String(body.signature || "")
     .trim()
     .toLowerCase();
-  if (!steamId) return jsonResp({ ok: false, error: "Missing steamId" }, 400);
+  if (!isValidSteamId(steamId)) return jsonResp({ ok: false, error: "Invalid steamId" }, 400);
 
   // favoriteMap / dislikedMap 都是群系索引 0~10, 超出范围一律归 -1 (未设置)
   const favoriteMapRaw = parseMaybeInt(body.favoriteMap, -1);
@@ -120,9 +126,7 @@ export async function handleProfileUpdate(body, env) {
   // 否则新建档会把玩家从 RANKED 继承来的基础分直接抹平
   //
   // 占位名 (客户端拿不到 Steam 昵称时的兜底) 不能当真实名字写进库
-  const rawDisplayName = String(body.playerName || "")
-    .trim()
-    .slice(0, 32);
+  const rawDisplayName = sanitizePlayerName(body.playerName, "");
   const displayName = isPlaceholderName(rawDisplayName) ? "Player" : rawDisplayName;
   const seedElo = clampSeedElo(body.seedElo);
   const player = await getOrCreatePlayer(env.DB, steamId, displayName, seedElo);
@@ -133,6 +137,7 @@ export async function handleProfileUpdate(body, env) {
     try {
       await env.DB.prepare("UPDATE players SET player_name = ? WHERE steam_id = ?").bind(rawDisplayName, steamId).run();
       player.player_name = rawDisplayName;
+      invalidateNameRepairCache(steamId);
     } catch (e) {
       console.warn(`[profile] 自愈昵称失败 steamId=${steamId}: ${e && e.message ? e.message : e}`);
     }

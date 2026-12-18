@@ -37,6 +37,32 @@ compatibility_date = "2025-01-01"
 binding = "DB"
 database_name = "peakcsr-db"
 database_id = "把第一步建库拿到的 ID 填这里"
+
+# 每 5 分钟落一次在线人数趋势快照 (/api/presence/trend)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# 可选: Workers 原生限流绑定 (未配置时自动回落到 isolate 内存桶)
+# [[ratelimits]]
+# name = "REPORT_LIMITER"
+# namespace_id = "1001"
+# simple = { limit = 20, period = 60 }
+# [[ratelimits]]
+# name = "PROFILE_LIMITER"
+# namespace_id = "1002"
+# simple = { limit = 15, period = 60 }
+# [[ratelimits]]
+# name = "PBS_LIMITER"
+# namespace_id = "1003"
+# simple = { limit = 30, period = 60 }
+# [[ratelimits]]
+# name = "ADMIN_LIMITER"
+# namespace_id = "1004"
+# simple = { limit = 5, period = 60 }
+# [[ratelimits]]
+# name = "PRESENCE_LIMITER"
+# namespace_id = "1005"
+# simple = { limit = 60, period = 60 }
 ```
 
 ```powershell
@@ -88,25 +114,36 @@ npx wrangler deploy src/index.js   # 显式入口, 不依赖 wrangler.toml 也�
 
 ---
 
-## 第三步补充 2：数据表
+## 第三步补充 2：数据表与自动迁移
 
-### 新建数据库（只需做这一次）
+### 自动初始化与旧库升级（默认行为）
 
-打开 [`schema.sql`](schema.sql)，全选复制粘贴执行一次即可，一步到位。
-里面全是 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，**不会动已有数据**。
+Worker 已内置冷启动自动迁移（[`src/db/migrate.js`](src/db/migrate.js)），每次通过 `wrangler deploy` 部署新版后，在首次访问数据库接口或 Cron 触发时会自动完成：
+
+- **全新空库**：自动创建全套最新业务表、索引与迁移版本记录表 `_schema_migrations`。
+- **已有旧库**：按当前表结构实况幂等补齐缺失表、缺失列、复合主键重建（如 `player_pbs` 升级 `playstyle` 主键）与索引，无需手工在 D1 Console 粘贴 SQL。
+- **常驻零开销**：每个 Worker isolate 仅在冷启动时检查一次，通过后后续请求不额外查询 D1。
+
+> 仍可手工打开 [`schema.sql`](schema.sql) 在 D1 控制台提前建表（全为 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，**不会动已有数据**）。
 
 ### ⚠️ 破坏性重置（仅测试期用）
 
 下面的语句会**永久删除**全部玩家档案、对局历史与审计记录，重建表结构也不会把它们恢复。
 
 ```sql
+DROP TABLE IF EXISTS _schema_migrations;
 DROP TABLE IF EXISTS settled_matches;
 DROP TABLE IF EXISTS match_reports;
+DROP TABLE IF EXISTS match_splits;
+DROP TABLE IF EXISTS match_integrity;
+DROP TABLE IF EXISTS player_pbs;
+DROP TABLE IF EXISTS presence;
+DROP TABLE IF EXISTS presence_snapshots;
 DROP TABLE IF EXISTS players;
 DROP TABLE IF EXISTS admin_audit;
 ```
 
-删完之后再执行一次 [`schema.sql`](schema.sql) 重建空表。
+删完之后再访问任意接口（或手工执行一次 [`schema.sql`](schema.sql)）即可重建空表。
 **已有真实玩家的库不要执行这一节**，只想清战绩请改用 `/api/admin` 的 `reset` 动作。
 
 ---
@@ -139,11 +176,13 @@ DROP TABLE IF EXISTS admin_audit;
 | --- | --- | --- |
 | `/api/leaderboard` | `limit`(1~100, 默认20)、`offset`(默认0) | 天梯榜，响应含 `total` 供分页；每行带结构化 `tier` |
 | `/api/profile` | `steamId` | 玩家档案，含 `rank` 与 `tier` |
-| `/api/history` | `steamId`、`limit`(≤50) | 个人战绩 |
+| `/api/history` | `steamId`、`limit`(1~500, 默认100) | 个人战绩 |
 | `/api/pbs` | `steamId` | 个人最佳成绩 |
 | `/api/matches/recent` | `limit`(1~50, 默认20) | 全服公开战报流（已过滤作废局） |
 | `/api/stats` | 无 | 全服概览：玩家数 / 总局数 / 近24h对局 / 平均ELO |
 | `/api/search` | `q`(2~32 字符) | 按昵称或 Steam 名模糊搜索玩家 |
+| `/api/presence/summary` | 无 | 全服实时在线聚合人数 |
+| `/api/presence/trend` | `hours`(1~72, 默认24) | 5 分钟粒度在线人数趋势 |
 | `/api/version` | 无 | 模组版本公告：`latest` / `minSupported` / `protocolVersion` |
 | `/api/endpoints` | 无 | 模组接入点下发：`relays` / `primary` / `fallback`，客户端靠它换通道而无需发新版 |
 

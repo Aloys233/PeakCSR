@@ -1,3 +1,4 @@
+-- 注意: 修改本文件的表/列/索引定义时，请同步更新 src/db/migrate.js 中的建表语句与增量迁移版本
 CREATE TABLE IF NOT EXISTS players (steam_id TEXT PRIMARY KEY, player_name TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', nickname_updated_at INTEGER NOT NULL DEFAULT 0, elo INTEGER NOT NULL DEFAULT 1000, peak_elo INTEGER NOT NULL DEFAULT 1000, wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0, draws INTEGER NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 0, best_streak INTEGER NOT NULL DEFAULT 0, wins_all_peak INTEGER NOT NULL DEFAULT 0, losses_all_peak INTEGER NOT NULL DEFAULT 0, wins_hardcore INTEGER NOT NULL DEFAULT 0, losses_hardcore INTEGER NOT NULL DEFAULT 0, wins_sprint INTEGER NOT NULL DEFAULT 0, losses_sprint INTEGER NOT NULL DEFAULT 0, games_all_peak INTEGER NOT NULL DEFAULT 0, games_hardcore INTEGER NOT NULL DEFAULT 0, games_sprint INTEGER NOT NULL DEFAULT 0, favorite_map INTEGER NOT NULL DEFAULT -1, disliked_map INTEGER NOT NULL DEFAULT -1, favorite_ascent INTEGER NOT NULL DEFAULT -999, favorite_format INTEGER NOT NULL DEFAULT -1, country TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS match_reports (invite_code TEXT NOT NULL, reporter_steam_id TEXT NOT NULL, opponent_steam_id TEXT NOT NULL, reporter_name TEXT NOT NULL, opponent_name TEXT NOT NULL, winner_steam_id TEXT NOT NULL, seed INTEGER NOT NULL, level_index INTEGER NOT NULL, ascent INTEGER NOT NULL, format INTEGER NOT NULL, playstyle INTEGER NOT NULL DEFAULT 0, route INTEGER NOT NULL DEFAULT 0, seed_type INTEGER NOT NULL DEFAULT -1, duration_ms INTEGER NOT NULL, signature TEXT NOT NULL, reporter_progress REAL NOT NULL DEFAULT 0, opponent_progress REAL NOT NULL DEFAULT 0, reporter_entered_nadir INTEGER NOT NULL DEFAULT 0, opponent_entered_nadir INTEGER NOT NULL DEFAULT 0, reporter_splits TEXT NOT NULL DEFAULT '', is_void INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (invite_code, reporter_steam_id, seed));
 CREATE TABLE IF NOT EXISTS settled_matches (match_key TEXT PRIMARY KEY, invite_code TEXT NOT NULL, seed INTEGER NOT NULL, winner_steam_id TEXT NOT NULL, loser_steam_id TEXT NOT NULL, winner_delta INTEGER NOT NULL, loser_delta INTEGER NOT NULL, win_elo_before INTEGER NOT NULL DEFAULT 0, win_elo_after INTEGER NOT NULL DEFAULT 0, lose_elo_before INTEGER NOT NULL DEFAULT 0, lose_elo_after INTEGER NOT NULL DEFAULT 0, win_streak_before INTEGER, lose_streak_before INTEGER, win_best_streak_before INTEGER, level_index INTEGER NOT NULL DEFAULT 0, ascent INTEGER NOT NULL DEFAULT 0, format INTEGER NOT NULL DEFAULT 0, playstyle INTEGER NOT NULL DEFAULT 0, route INTEGER NOT NULL DEFAULT 0, seed_type INTEGER NOT NULL DEFAULT -1, duration_ms INTEGER NOT NULL DEFAULT 0, winner_progress REAL NOT NULL DEFAULT 0, loser_progress REAL NOT NULL DEFAULT 0, winner_entered_nadir INTEGER NOT NULL DEFAULT 0, loser_entered_nadir INTEGER NOT NULL DEFAULT 0, verify_method TEXT NOT NULL, is_void INTEGER NOT NULL DEFAULT 0, settled_at INTEGER NOT NULL, is_private_room INTEGER NOT NULL DEFAULT 0);
@@ -11,6 +12,8 @@ CREATE INDEX IF NOT EXISTS idx_settled_verify ON settled_matches(verify_method, 
 
 CREATE INDEX IF NOT EXISTS idx_settled_at ON settled_matches(settled_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_key ON match_reports(invite_code, seed, created_at);
+CREATE INDEX IF NOT EXISTS idx_reports_reporter ON match_reports(reporter_steam_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reports_opponent ON match_reports(opponent_steam_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS player_pbs (steam_id TEXT NOT NULL, category INTEGER NOT NULL, sub_key INTEGER NOT NULL, playstyle INTEGER NOT NULL DEFAULT 0, time_ms INTEGER NOT NULL, level_index INTEGER NOT NULL DEFAULT 0, seed INTEGER NOT NULL DEFAULT 0, ascent INTEGER NOT NULL DEFAULT 0, format INTEGER NOT NULL DEFAULT 0, achieved_at INTEGER NOT NULL, finishes INTEGER NOT NULL DEFAULT 0, total_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (steam_id, category, sub_key, playstyle));
 CREATE INDEX IF NOT EXISTS idx_pbs_steam ON player_pbs(steam_id);
@@ -41,6 +44,9 @@ CREATE INDEX IF NOT EXISTS idx_presence_snapshots_at ON presence_snapshots(bucke
 -- WHERE is_private_room = 0 只是空操作。
 
 -- 旧库升级: presence 表 (实时在线状态) 与 presence_snapshots (趋势快照)
+-- 旧库升级: 为战报按玩家回溯补索引 (加速占位名自愈与 admin player 查档)
+-- CREATE INDEX IF NOT EXISTS idx_reports_reporter ON match_reports(reporter_steam_id, created_at DESC);
+-- CREATE INDEX IF NOT EXISTS idx_reports_opponent ON match_reports(opponent_steam_id, created_at DESC);
 
 -- 旧库升级: 玩法维度 (纯体术) 列与复合主键
 -- 注意: player_pbs 主键变更需要重建表, 直接 ALTER 无法修改 PRIMARY KEY
@@ -49,6 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_presence_snapshots_at ON presence_snapshots(bucke
 -- DROP TABLE player_pbs;
 -- ALTER TABLE player_pbs_new RENAME TO player_pbs;
 -- CREATE INDEX IF NOT EXISTS idx_pbs_steam ON player_pbs(steam_id);
+-- CREATE INDEX IF NOT EXISTS idx_pbs_board ON player_pbs(category, sub_key, playstyle, time_ms);
 -- ALTER TABLE match_reports ADD COLUMN playstyle INTEGER NOT NULL DEFAULT 0;
 -- ALTER TABLE settled_matches ADD COLUMN playstyle INTEGER NOT NULL DEFAULT 0;
 -- ALTER TABLE presence ADD COLUMN playstyle INTEGER NOT NULL DEFAULT 0;

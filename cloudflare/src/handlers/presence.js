@@ -304,5 +304,5 @@ export async function handlePresenceScheduled(env) {
     .bind(now - PURGE_AGE_MS)
     .run();
 
-  return jsonResp({ ok: true, bucketAt, online: agg.online }, 200, { "Cache-Control": "no-store" });
+  return { ok: true, bucketAt, online: agg.online };
 }

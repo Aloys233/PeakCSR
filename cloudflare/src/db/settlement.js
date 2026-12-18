@@ -1,16 +1,8 @@
 // settled_matches 表操作封装 (含 ELO 权威结算与作废落库)
 // 评分计算由 domain/rating.js 提供, 这里只做 DB 编排
 
-import {
-  getModeMultiplier,
-  getMinWinDelta,
-  getMinLoseDelta,
-  scaleMinLoseDelta,
-  computeProgressModifier,
-  computeSettlement,
-  evaluateAntiBoostWeight,
-  RULES,
-} from "../domain/rating.js";
+import { calculateSettlementOutcome, evaluateAntiBoostWeight } from "../domain/rating.js";
+import { sanitizePlayerName } from "../domain/nickname.js";
 import { modeColumns, isPlaceholderName, getOrCreatePlayer } from "./players.js";
 
 function getOrCreate(db, id, name, seed) {
@@ -48,89 +40,35 @@ export async function settleEloOnDb(
   const winPlayer = await getOrCreate(db, winnerId, winnerName, winnerSeedElo);
   const losePlayer = await getOrCreate(db, loserId, loserName, loserSeedElo);
 
-  const s = computeSettlement(winPlayer, losePlayer, format, ascent, route, playstyle);
-  const mult = s.mult;
-  const winExpected = s.winExpected;
-  const loseExpected = s.loseExpected;
-  const winK = s.winK;
-  const loseK = s.loseK;
-  const winIsPlacement = s.winIsPlacement;
-  const loseIsPlacement = s.loseIsPlacement;
-
   // ===== Anti-Boost (与客户端 EvaluateAntiBoostFactor 完全一致) =====
   const weights = await evaluateAntiBoostWeight(db, winnerId, loserId, winPlayer.elo, losePlayer.elo);
-  const winWeight = weights.winnerWeight;
-  const loseWeight = weights.loserWeight;
-  const winModeMult = mult;
-  const loseModeMult = mult;
+  const outcome = calculateSettlementOutcome(
+    winPlayer,
+    losePlayer,
+    format,
+    ascent,
+    route,
+    winnerProgress,
+    loserProgress,
+    weights,
+    playstyle,
+    winnerEnteredNadir,
+    loserEnteredNadir,
+  );
 
-  // 保底是绝对下限/上限, 不参与赛制倍率
-  const winMin = getMinWinDelta(format, ascent, winPlayer.elo);
-  // 失败保底按各自 antiBoostWeight 缩放, 保留弱方保护
-  const looseMin = scaleMinLoseDelta(getMinLoseDelta(format), loseWeight);
-
-  let winBase = Math.round(winK * (1.0 - winExpected) * (winWeight * winModeMult));
-  let loseBase = Math.round(loseK * (0.0 - loseExpected) * (loseWeight * loseModeMult));
-  if (winWeight > 0.01) winBase = Math.max(winMin, winBase);
-  if (loseWeight > 0.01 && loseBase > -1) loseBase = -1;
-
-  // 进度补偿 (与客户端 ComputeProgressModifier 一致, 受 Anti-Boost 权重作用)
-  const winBonus =
-    winWeight > 0.01
-      ? computeProgressModifier(
-          1.0,
-          winnerProgress,
-          loserProgress,
-          format,
-          ascent,
-          winIsPlacement,
-          winWeight,
-          winPlayer.elo,
-          winnerEnteredNadir,
-          loserEnteredNadir,
-        )
-      : 0;
-  const loseBonus =
-    loseWeight > 0.01
-      ? computeProgressModifier(
-          0.0,
-          loserProgress,
-          winnerProgress,
-          format,
-          ascent,
-          loseIsPlacement,
-          loseWeight,
-          losePlayer.elo,
-          loserEnteredNadir,
-          winnerEnteredNadir,
-        )
-      : 0;
-
-  let winDelta = winBase + winBonus;
-  let loseDelta = loseBase + loseBonus;
-
-  // 与客户端 ComputeDelta 一致: 双边保底都在补偿之后判断
-  if (winWeight > 0.01) winDelta = Math.max(winMin, winDelta);
-  if (loseWeight > 0.01) loseDelta = Math.min(-looseMin, loseDelta);
-
-  // 分数钳制必须走规则
-  const clampMin = RULES.elo.clampMin;
-  const clampMax = RULES.elo.clampMax;
-  const clampElo = (v) => Math.max(clampMin, Math.min(clampMax, v));
-
-  const newWinElo = clampElo(winPlayer.elo + winDelta);
+  const newWinElo = outcome.newWinElo;
   const newWinPeak = Math.max(winPlayer.peak_elo, newWinElo);
   const newWinStreak = winPlayer.streak >= 0 ? winPlayer.streak + 1 : 1;
   // 历史最长连胜: 只增不减, 由胜方这一局的连胜推进决定
   const newWinBestStreak = Math.max(winPlayer.best_streak || 0, newWinStreak);
 
-  const newLoseElo = clampElo(losePlayer.elo + loseDelta);
+  const newLoseElo = outcome.newLoseElo;
   const newLosePeak = Math.max(losePlayer.peak_elo, newLoseElo);
   const newLoseStreak = losePlayer.streak <= 0 ? losePlayer.streak - 1 : -1;
 
   // 落库要用"实际发生的变化"
-  const winAppliedDelta = newWinElo - winPlayer.elo;
-  const loseAppliedDelta = newLoseElo - losePlayer.elo;
+  const winAppliedDelta = outcome.winAppliedDelta;
+  const loseAppliedDelta = outcome.loseAppliedDelta;
 
   const winModeCols = modeColumns(format, "wins");
   const loseModeCols = modeColumns(format, "losses");
@@ -248,7 +186,8 @@ export async function settleEloOnDb(
 
 // 占位名返回空串 => SQL 走 ELSE 分支, 保留库里已有的真实昵称
 function safeNameForUpdate(name) {
-  return isPlaceholderName(name) ? "" : String(name).trim().slice(0, 32);
+  const cleaned = sanitizePlayerName(name, "");
+  return isPlaceholderName(cleaned) ? "" : cleaned;
 }
 
 export async function recordVoidSettlement(
@@ -274,13 +213,18 @@ export async function recordVoidSettlement(
 ) {
   // 作废局也要记录双方当时的 ELO, 否则历史面板会显示 0->0 这种无意义的分数
   // 连胜同样留底, 保持两条写入路径的列语义一致
-  const before = [];
-  const streakBefore = [];
-  for (const id of [reporterId, opponentId]) {
-    const p = await db.prepare("SELECT elo, streak FROM players WHERE steam_id = ?").bind(id).first();
-    before.push(p && p.elo ? p.elo : 0);
-    streakBefore.push(p && typeof p.streak === "number" ? p.streak : 0);
-  }
+  const [pReporter, pOpponent] = await Promise.all([
+    db.prepare("SELECT elo, streak FROM players WHERE steam_id = ?").bind(reporterId).first(),
+    db.prepare("SELECT elo, streak FROM players WHERE steam_id = ?").bind(opponentId).first(),
+  ]);
+  const before = [
+    pReporter && typeof pReporter.elo === "number" ? pReporter.elo : 0,
+    pOpponent && typeof pOpponent.elo === "number" ? pOpponent.elo : 0,
+  ];
+  const streakBefore = [
+    pReporter && typeof pReporter.streak === "number" ? pReporter.streak : 0,
+    pOpponent && typeof pOpponent.streak === "number" ? pOpponent.streak : 0,
+  ];
   // 这里保持 OR IGNORE: 作废是"只记一笔、不加分"的语义, 重复申报不需要报错
   await db
     .prepare(

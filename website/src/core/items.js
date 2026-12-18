@@ -148,16 +148,17 @@ function compactFallbackLabel(rawKey) {
 export function resolveItemMeta(slot) {
   if (!slot || typeof slot !== "object") return null;
   const key = String(slot.k || "").trim();
-  const id = Number(slot.id) || 0;
-  if (!key && !id) return null;
+  const hasId = slot.id !== undefined && slot.id !== null && Number.isInteger(Number(slot.id)) && Number(slot.id) >= 0;
+  const id = hasId ? Number(slot.id) : -1;
+  if (!key && !hasId) return null;
 
   const known = ITEM_META[key] || null;
   let spriteEntry = null;
   if (atlasData) {
-    if (id > 0 && atlasData.byId && atlasData.byId[String(id)]) {
-      spriteEntry = atlasData.byId[String(id)];
-    } else if (key && atlasData.byKey && atlasData.byKey[key]) {
+    if (key && atlasData.byKey && atlasData.byKey[key]) {
       spriteEntry = atlasData.byKey[key];
+    } else if (hasId && atlasData.byId && atlasData.byId[String(id)]) {
+      spriteEntry = atlasData.byId[String(id)];
     }
   }
 
@@ -198,7 +199,7 @@ export function renderItemSlotHtml(slot, { selected = false, mini = false } = {}
 
   if (meta.sprite) {
     const { url, x, y, tile, width, height } = meta.sprite;
-    const size = mini ? 24 : 30;
+    const size = mini ? 24 : 32;
     const scale = size / tile;
     const bgW = width > 0 ? `${(width * scale).toFixed(1)}px` : "auto";
     const bgH = height > 0 ? `${(height * scale).toFixed(1)}px` : "auto";

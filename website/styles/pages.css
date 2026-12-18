@@ -1074,7 +1074,7 @@
   word-break: break-all;
 }
 .live-slot.is-mini .live-slot-text { font-size: 9px; white-space: nowrap; letter-spacing: -.2px; }
-.live-slot-sprite { display: block; width: 30px; height: 30px; background-repeat: no-repeat; }
+.live-slot-sprite { display: block; width: 32px; height: 32px; background-repeat: no-repeat; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); }
 .live-slot.is-mini .live-slot-sprite { width: 24px; height: 24px; }
 .live-slot-uses {
   position: absolute;

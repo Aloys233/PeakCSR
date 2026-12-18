@@ -1,6 +1,7 @@
 import { esc, icon } from "../../core/dom.js";
 import { clockHM, fullTime, integer, timeAgo } from "../../core/format.js";
-import { ascentName, formatInfo } from "../../core/game.js";
+import { formatInfo } from "../../core/game.js";
+import { gradePill } from "../../core/grade.js";
 import { mountLineChart } from "../../core/chart.js";
 
 const FORMAT_KEYS = [0, 1, 2];
@@ -49,7 +50,7 @@ export function presenceCard(summary, { showRefresh = false } = {}) {
         const fmt = formatInfo(cell.format);
         return `<li class="presence-ascent">
           <span class="presence-ascent-format">${esc(fmt.name)}${playstyleBadge(cell.playstyle)}</span>
-          <span class="presence-ascent-name">${esc(ascentName(cell.ascent))}</span>
+          <span class="presence-ascent-name">${gradePill(cell.ascent, { compact: true })}</span>
           <span class="presence-ascent-count">${integer(cell.players)} 人<small> 匹配中 ${integer(cell.waiting)} · 激战中 ${integer(cell.active)}</small></span>
         </li>`;
       })

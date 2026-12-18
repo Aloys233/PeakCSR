@@ -63,10 +63,245 @@ export function biomeLabel(index) {
 export const TRACKABLE_BIOMES = BIOMES.filter((biome) => biome.sig !== "P");
 
 export const SEED_TYPES = ["黄宝石", "蓝宝石", "红宝石", "绿宝石"];
+export const SEED_TYPE_HEX = ["#f2c14e", "#4ea8ff", "#ef4444", "#3fb56b"];
 
 export function seedTypeName(value) {
   const k = Number(value);
   return k >= 0 && k < SEED_TYPES.length ? SEED_TYPES[k] : "未知";
+}
+
+export function seedTypeStartName(value) {
+  const k = Number(value);
+  return k >= 0 && k < SEED_TYPES.length ? `${SEED_TYPES[k]}开` : "";
+}
+
+export function seedTypeHex(value) {
+  const k = Number(value);
+  return k >= 0 && k < SEED_TYPE_HEX.length ? SEED_TYPE_HEX[k] : "var(--text-tertiary)";
+}
+
+// 游戏内真实锚点链各段代价权值（段1..5：海岸 19% / 雨林或森蕈 19% / 雪山或方山 26% / 火山或雾沼 14% / 熔炉或城塞 21%）
+// 来源日志：总代价=8411 | 段1 dy=205 dz=566(1591) | 段2 dy=241 dz=425(1630) | 段3 dy=306 dz=670(2200) | 段4 dy=101 dz=713(1218) | 段5 dy=330 dz=123(1773)
+export const FULL_MOUNTAIN_ANCHOR_WEIGHTS = [1591, 1630, 2200, 1218, 1773];
+export const SUMMIT_SPRINT_ANCHOR_WEIGHTS = [1218, 1773];
+
+const SLOT_BY_SIG = {
+  S: 0,
+  T: 1, R: 1,
+  A: 2, M: 2,
+  V: 3, G: 3,
+  K: 4, W: 4
+};
+
+const SIG_TO_BIOME = new Map(BIOMES.map((b) => [b.sig.toUpperCase(), b]));
+
+export function biomeBySig(sig) {
+  return SIG_TO_BIOME.get(String(sig || "").trim().toUpperCase()) || null;
+}
+
+// 从接口字段或分段记录还原 5 槽位群系签名 [slot0..slot4]
+function extractFullMountainSlots(meta, detail) {
+  const slots = ["S", "", "", "", ""];
+  const rawCode = String(meta?.biomeCode || detail?.biomeCode || meta?.biomeLabel || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
+
+  if (rawCode.length >= 4) {
+    // 4 位路线码（如 SRMV / STAG）展开为 5 个真实攀爬段
+    for (let i = 0; i < Math.min(rawCode.length, 5); i += 1) {
+      const ch = rawCode[i];
+      if (i === 0 && ch === "S") slots[0] = "S";
+      else if (i === 1 && (ch === "T" || ch === "R")) slots[1] = ch;
+      else if (i === 2 && (ch === "A" || ch === "M")) slots[2] = ch;
+      else if (i === 3 && (ch === "V" || ch === "G")) slots[3] = ch;
+      else if (i === 4 && (ch === "K" || ch === "W")) slots[4] = ch;
+    }
+    if (slots[3] === "V" && !slots[4]) slots[4] = "K";
+    if (slots[3] === "G" && !slots[4]) slots[4] = "W";
+  }
+
+  // 用已到达的双方 splits 补齐缺失槽位
+  const allSplits = [
+    ...(Array.isArray(detail?.mySplits) ? detail.mySplits : []),
+    ...(Array.isArray(detail?.oppSplits) ? detail.oppSplits : [])
+  ];
+  for (const item of allSplits) {
+    const info = biomeByKey(item?.key);
+    if (!info) continue;
+    const sig = info.sig.toUpperCase();
+    const slot = SLOT_BY_SIG[sig];
+    if (slot === undefined) continue;
+    if (!slots[slot]) slots[slot] = sig;
+    if (sig === "V" && !slots[4]) slots[4] = "K";
+    if (sig === "K" && !slots[3]) slots[3] = "V";
+    if (sig === "G" && !slots[4]) slots[4] = "W";
+    if (sig === "W" && !slots[3]) slots[3] = "G";
+  }
+
+  return slots;
+}
+
+// 解析单群系冲刺所跑的群系签名列表（1 段或 2 段）
+function extractSprintSigs(meta, detail) {
+  const allSplits = [
+    ...(Array.isArray(detail?.mySplits) ? detail.mySplits : []),
+    ...(Array.isArray(detail?.oppSplits) ? detail.oppSplits : [])
+  ];
+  const seen = [];
+  for (const item of allSplits) {
+    const info = biomeByKey(item?.key);
+    if (!info || info.sig === "P" || info.sig === "N") continue;
+    if (!seen.includes(info.sig)) seen.push(info.sig);
+  }
+  if (seen.includes("V") && !seen.includes("K")) seen.push("K");
+  if (seen.includes("K") && !seen.includes("V")) seen.unshift("V");
+  if (seen.includes("G") && !seen.includes("W")) seen.push("W");
+  if (seen.includes("W") && !seen.includes("G")) seen.unshift("G");
+  if (seen.length > 0) return seen.slice(0, 2);
+
+  const rawCode = String(meta?.biomeCode || detail?.biomeCode || meta?.biomeLabel || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
+  const route = Number(meta?.route) || 0;
+  if (rawCode.length >= 4 && route >= 1 && route <= 4) {
+    const ch = rawCode[route - 1];
+    if (ch === "V") return ["V", "K"];
+    if (ch === "G") return ["G", "W"];
+    if (biomeBySig(ch)) return [ch];
+  }
+  if (route === 1) return ["S"];
+  if (route >= 4) return ["", ""];
+  return [""];
+}
+
+// 解析群系路线代码（全山返回 4 位码如 SRMV；若后段暂未探索则保留已知字母或空）
+export function resolveBiomeRouteCode(meta, detail = null) {
+  const format = Number(meta?.format);
+  if (format === 2) {
+    const sigs = extractSprintSigs(meta, detail).filter(Boolean);
+    if (sigs.length) {
+      return {
+        code: sigs.join(""),
+        sigs,
+        complete: true,
+        isSprint: true
+      };
+    }
+    return { code: "", sigs: [], complete: false, isSprint: true };
+  }
+
+  const slots = extractFullMountainSlots(meta, detail);
+  const four = slots.slice(0, 4);
+  const knownCount = four.filter(Boolean).length;
+  const complete = knownCount === 4;
+  // 至少知道海岸以外的 1 个分支才拼 4 位路线码（否则仅海岸 S 信息不足以构成完整路线码）
+  const code = knownCount >= 2 ? four.map((s) => s || "?").join("") : "";
+  return {
+    code,
+    sigs: four,
+    allSlots: slots,
+    complete,
+    isSprint: false
+  };
+}
+
+// 生成按真实锚点链占比拼接的分段进度条模型
+export function resolveProgressSegments(meta, detail = null) {
+  const format = Number(meta?.format);
+  const customWeights = Array.isArray(detail?.segmentWeights) && detail.segmentWeights.length
+    ? detail.segmentWeights
+    : Array.isArray(meta?.segmentWeights) && meta.segmentWeights.length
+      ? meta.segmentWeights
+      : null;
+
+  if (format === 2) {
+    const sigs = extractSprintSigs(meta, detail);
+    const weights = customWeights && customWeights.length === sigs.length
+      ? customWeights
+      : sigs.length === 2
+        ? SUMMIT_SPRINT_ANCHOR_WEIGHTS
+        : [100];
+    const total = weights.reduce((acc, w) => acc + Math.max(1, Number(w) || 0), 0) || 1;
+    let cursor = 0;
+    return sigs.map((sig, idx) => {
+      const ratio = Math.max(1, Number(weights[idx]) || 0) / total;
+      const start = cursor;
+      cursor += ratio;
+      const info = biomeBySig(sig);
+      return {
+        index: idx,
+        sig,
+        name: info ? info.name : `赛段 ${idx + 1}`,
+        color: info ? info.hex : "",
+        known: Boolean(info),
+        ratio,
+        pct: ratio * 100,
+        start,
+        end: idx === sigs.length - 1 ? 1 : cursor
+      };
+    });
+  }
+
+  const slots = extractFullMountainSlots(meta, detail);
+  const weights = customWeights && customWeights.length === 5
+    ? customWeights
+    : FULL_MOUNTAIN_ANCHOR_WEIGHTS;
+  const total = weights.reduce((acc, w) => acc + Math.max(1, Number(w) || 0), 0) || 1;
+  const fallbackNames = ["海岸", "雨林 / 森蕈", "雪山 / 方山", "火山 / 雾沼", "熔炉 / 城塞"];
+  let cursor = 0;
+  return slots.map((sig, idx) => {
+    const ratio = Math.max(1, Number(weights[idx]) || 0) / total;
+    const start = cursor;
+    cursor += ratio;
+    const info = biomeBySig(sig);
+    return {
+      index: idx,
+      sig,
+      name: info ? info.name : fallbackNames[idx],
+      color: info ? info.hex : "",
+      known: Boolean(info),
+      ratio,
+      pct: ratio * 100,
+      start,
+      end: idx === 4 ? 1 : cursor
+    };
+  });
+}
+
+// 非登顶完赛原因解析（绝不返回 --:--.--- 占位符）
+const END_REASON_MAP = {
+  loser_died: "败方阵亡",
+  opp_died: "败方阵亡",
+  died: "败方阵亡",
+  death: "败方阵亡",
+  dnf: "败方阵亡",
+  loser_dnf: "败方阵亡",
+  loser_forfeit: "败方主动投降",
+  forfeit: "败方主动投降",
+  surrender: "败方主动投降",
+  loser_left: "败方主动退出游戏",
+  opp_left: "败方主动退出游戏",
+  left: "败方主动退出游戏",
+  quit: "败方主动退出游戏",
+  opponent_absent: "败方主动退出游戏",
+  opponent_removed: "败方主动退出游戏"
+};
+
+export function resolveEndReason(match) {
+  if (match?.isVoid) return "本局作废";
+  const raw = String(match?.endReason || match?.finishReason || match?.lossReason || "").trim();
+  if (raw) {
+    const mapped = END_REASON_MAP[raw.toLowerCase()];
+    if (mapped) return mapped;
+    // 若后端直接传可读中文原因，直接展示
+    if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  }
+  const method = String(match?.verifyMethod || "").trim().toLowerCase();
+  if (method === "opponent_absent" || method === "opponent_removed") return "败方主动退出游戏";
+  if (method === "reporter_self_loss") return "败方主动投降";
+  return "败方阵亡";
 }
 
 export function ascentName(ascent) {

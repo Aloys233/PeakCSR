@@ -201,6 +201,44 @@
 .matches-search-field input:focus-visible { outline: 3px solid var(--accent-hi); outline-offset: 2px; box-shadow: none; }
 .matches-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
+/* 对局战报双栏等分流（左：全山标准/高难天阶，右：单群系冲刺） */
+.matches-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+.matches-col { min-width: 0; overflow: hidden; }
+.matches-col-head {
+  padding: 16px 20px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.matches-col-title h2 { font-size: 18px; font-weight: 850; letter-spacing: -.3px; color: var(--ink); }
+.matches-col-count {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+.matches-col-empty {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+
+/* 双栏模式下适度收紧卡片内距与右侧固定列宽，确保整列对齐且从容舒展 */
+.matches-split-grid .mcard-main { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) 164px; padding: 15px 16px; gap: 6px 11px; }
+.matches-split-grid .mcard-name { font-size: 18px; }
+.matches-split-grid .mcard-outcome { padding-left: 11px; gap: 6px; }
+.matches-split-grid .mcard-clock { font-size: 27px; }
+.matches-split-grid .mcard-lower-grid { grid-template-columns: minmax(0, 1.38fr) minmax(205px, .86fr); gap: 12px; }
+
 /* ===== 冲线榜 ===== */
 
 /* ===== 全服速通榜 ===== */
@@ -318,7 +356,9 @@
 .pb-main, .pb-card { padding: 18px 16px; }
 .pb-main, .pb-card { border-left: 1px dashed var(--rule); }
 .pb-main { border-left: 0; }
+.sr-board-title { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .pb-caption { color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .3px; }
+.pb-caption-grade { display: inline-flex; align-items: center; gap: 7px; }
 .pb-main-value { display: block; margin-top: 10px; color: var(--gold); font-size: clamp(38px, 5vw, 54px); line-height: .95; }
 .pb-value { display: block; margin-top: 10px; color: var(--live); font-size: 28px; line-height: 1; }
 .pb-main-foot { margin-top: 10px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; color: var(--text-tertiary); font-size: 11px; }
@@ -393,6 +433,14 @@
 .biome-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .biome-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 1px solid color-mix(in srgb, var(--biome) 45%, transparent); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--biome) 10%, transparent); color: var(--biome); font-size: 12px; font-weight: 700; }
 .biome-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--biome); }
+
+@media (max-width: 1180px) {
+  .matches-split-grid { grid-template-columns: 1fr; }
+  .matches-split-grid .mcard-main { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) 176px; padding: 17px 18px; gap: 8px 14px; }
+  .matches-split-grid .mcard-name { font-size: 19px; }
+  .matches-split-grid .mcard-outcome { padding-left: 14px; gap: 8px; }
+  .matches-split-grid .mcard-clock { font-size: 30px; }
+}
 
 @media (max-width: 1000px) {
   .hero-copy { width: 76%; }

@@ -1,10 +1,11 @@
-import { clockMs, dateTime, delta, fullTime, integer, modeWinRate, percent, record, streak, timeAgo, winRate } from "../../core/format.js";
-import { esc, flag, icon, playstyleTag } from "../../core/dom.js";
+import { clockMs, dateTime, integer, modeWinRate, percent, record, streak, winRate } from "../../core/format.js";
+import { esc, flag, icon } from "../../core/dom.js";
 import {
-  ascentName, ascentShort, biomeLabel, computeBpt, displayName, formatInfo,
-  pbMap, playstyleInfo, seedTypeName, tierColorFromElo, tierInfo, TRACKABLE_BIOMES, verifyLabel
+  biomeLabel, computeBpt, displayName, formatInfo,
+  pbMap, playstyleInfo, resolveEndReason, tierInfo, TRACKABLE_BIOMES
 } from "../../core/game.js";
-import { renderClockHtml } from "../match/view.js";
+import { gradePill } from "../../core/grade.js";
+import { renderClockHtml, renderEloChangeHtml } from "../match/view.js";
 
 export function profileHero(player, rank) {
   const state = streak(player.streak);
@@ -48,7 +49,8 @@ function favoriteText(value, formatter) {
 export function preferencePanel(player) {
   const favMap = favoriteText(player.favorite_map, (n) => (n >= 0 ? biomeLabel(n) : "未设置"));
   const dislikeMap = favoriteText(player.disliked_map, (n) => (n >= 0 ? biomeLabel(n) : "未设置"));
-  const favAscent = favoriteText(player.favorite_ascent, (n) => (n > -900 ? ascentName(n) : "暂无数据"));
+  const hasFavAscent = player.favorite_ascent !== undefined && player.favorite_ascent !== null && Number.isFinite(Number(player.favorite_ascent)) && Number(player.favorite_ascent) > -900;
+  const favAscentHtml = hasFavAscent ? gradePill(Number(player.favorite_ascent)) : `<span>暂无数据</span>`;
   const favFormat = favoriteText(player.favorite_format, (n) => (n >= 0 ? formatInfo(n).name : "暂无数据"));
   return `<section class="pref-section notice-sheet enter" aria-labelledby="pref-title">
     <div class="sheet-head"><div class="section-heading section-compact"><div><div class="eyebrow">CLIMBER PREFERENCES</div><h2 id="pref-title">偏好与昵称</h2>
@@ -58,7 +60,7 @@ export function preferencePanel(player) {
       <article class="pref-cell"><span>PCSR 昵称</span><strong>${esc(String(player.nickname || "").trim() || "沿用 Steam 名")}</strong><small>全服唯一，24 小时可改一次</small></article>
       <article class="pref-cell"><span>最爱群系</span><strong>${esc(favMap)}</strong><small>可自选偏好</small></article>
       <article class="pref-cell"><span>最讨厌群系</span><strong>${esc(dislikeMap)}</strong><small>不能与最爱相同</small></article>
-      <article class="pref-cell"><span>最常玩难度</span><strong>${esc(favAscent)}</strong><small>按场次统计推导</small></article>
+      <article class="pref-cell"><span>最常玩难度</span><strong>${favAscentHtml}</strong><small>按场次统计推导</small></article>
       <article class="pref-cell"><span>最常玩模式</span><strong>${esc(favFormat)}</strong><small>按场次统计推导</small></article>
       <article class="pref-cell"><span>国籍</span><strong>${flag(player.country)}<span>${esc(String(player.country || "").trim() || "未设置")}</span></strong><small>用于榜单国旗展示</small></article>
     </div>
@@ -151,12 +153,12 @@ export function pbBestSection(player, pbs, playstyle) {
         <p class="pb-note">${bpt.total > 0 ? `最优路线：${esc(bpt.route)}` : bpt.missing ? `缺少 ${esc(bpt.missing)} 赛段记录` : "等待赛段 PB"}</p>
       </article>
       <article class="pb-card">
-        <div class="pb-caption">天阶 7 最佳</div>
+        <div class="pb-caption pb-caption-grade">${gradePill(7, { compact: true })}<span>最佳</span></div>
         <strong class="pb-value">${ascent7 > 0 ? esc(clockMs(ascent7)) : "未达成"}</strong>
         <p class="pb-note">${ascent7 > 0 ? `达成于 ${esc(dateTime(ascent7At))}` : "未达成"}${ascent7Samples > 0 ? ` · 平均 ${esc(clockMs(ascent7Avg))}（${ascent7Samples} 次）` : ""}</p>
       </article>
       <article class="pb-card">
-        <div class="pb-caption">天阶 8 最佳</div>
+        <div class="pb-caption pb-caption-grade">${gradePill(8, { compact: true })}<span>最佳</span></div>
         <strong class="pb-value">${ascent8 > 0 ? esc(clockMs(ascent8)) : "未达成"}</strong>
         <p class="pb-note">${ascent8 > 0 ? `达成于 ${esc(dateTime(ascent8At))}` : "未达成"}${ascent8Samples > 0 ? ` · 平均 ${esc(clockMs(ascent8Avg))}（${ascent8Samples} 次）` : ""}</p>
       </article>
@@ -181,6 +183,9 @@ export function buildHistoryMetaMap(history, player, steamId) {
       seed: entry.seed,
       seedType: entry.seedType,
       levelIndex: entry.levelIndex,
+      biomeCode: entry.biomeCode || entry.biomeLabel || "",
+      segmentWeights: entry.segmentWeights || null,
+      endReason: entry.endReason || entry.finishReason || entry.lossReason || "",
       format: entry.format,
       ascent: entry.ascent,
       playstyle: entry.playstyle,
@@ -198,15 +203,15 @@ export function buildHistoryMetaMap(history, player, steamId) {
       leftSteamId: String(steamId || ""),
       rightSteamId: entry.opponentSteamId || "",
       leftDelta: integer(entry.delta),
-      rightDelta: isVoid ? 0 : -integer(entry.delta),
+      rightDelta: isVoid ? 0 : (entry.opponentDelta !== undefined ? integer(entry.opponentDelta) : -integer(entry.delta)),
       leftEloBefore: integer(entry.eloBefore),
       leftEloAfter: integer(entry.eloAfter),
-      rightEloBefore: 0,
-      rightEloAfter: 0,
+      rightEloBefore: integer(entry.opponentEloBefore),
+      rightEloAfter: integer(entry.opponentEloAfter),
       leftProgress: Math.min(1, Math.max(0, Number(entry.myProgress) || 0)),
       rightProgress: Math.min(1, Math.max(0, Number(entry.oppProgress) || 0)),
-      leftEnteredNadir: null,
-      rightEnteredNadir: null,
+      leftEnteredNadir: typeof entry.myEnteredNadir === "boolean" ? entry.myEnteredNadir : null,
+      rightEnteredNadir: typeof entry.oppEnteredNadir === "boolean" ? entry.oppEnteredNadir : null,
       leftTone: isVoid ? "is-void" : entry.won ? "is-win" : "is-loss",
       rightTone: isVoid ? "is-void" : entry.won ? "is-loss" : "is-win"
     });
@@ -214,101 +219,43 @@ export function buildHistoryMetaMap(history, player, steamId) {
   return map;
 }
 
-export function historyCard(entry) {
+export function historyCard(entry, selfName = "我方") {
   const key = String(entry.matchKey || `${entry.inviteCode || ""}|${entry.seed || ""}|${entry.settledAt || ""}`);
   const isVoid = Boolean(entry.isVoid);
-  const result = isVoid
-    ? { label: "作废", badge: "VOID", className: "void", cardClass: "is-void", nodeIcon: "void" }
-    : entry.won ? { label: "胜利", badge: "VICTORY", className: "won", cardClass: "is-win", nodeIcon: "crown" }
-      : { label: "落败", badge: "DEFEAT", className: "lost", cardClass: "is-loss", nodeIcon: "flag" };
-  const myProgress = Math.min(1, Math.max(0, Number(entry.myProgress) || 0));
-  const oppProgress = Math.min(1, Math.max(0, Number(entry.oppProgress) || 0));
-  const change = integer(entry.delta);
-  const hasDuration = Number(entry.durationMs) > 0;
-  const format = formatInfo(entry.format);
-  const ascent = ascentShort(entry.ascent);
-  const routeTag = Number(entry.format) === 2 && integer(entry.route) > 0
-    ? `<span class="tag">路线 #${integer(entry.route)}</span>` : "";
-  const metaBits = [
-    entry.levelIndex == null ? "" : `地图 #${integer(entry.levelIndex)}`,
-    Number(entry.seedType) >= 0 ? seedTypeName(entry.seedType) : "",
-    verifyLabel(entry.verifyMethod)
-  ].filter(Boolean);
-  const eloSeq = Number(entry.eloBefore) > 0 && Number(entry.eloAfter) > 0
-    ? `${integer(entry.eloBefore)} → ${integer(entry.eloAfter)}`
-    : Number(entry.eloAfter) > 0 ? `结算 ${integer(entry.eloAfter)}` : "ELO 未记录";
-  const myColor = Number(entry.eloAfter) > 0 ? tierColorFromElo(entry.eloAfter) : "var(--accent)";
+  const won = !isVoid && Boolean(entry.won);
+  const hasDuration = !isVoid && Number(entry.durationMs) > 0;
   const oppName = entry.opponentName || "匿名攀登者";
+  const myTone = isVoid ? "is-void" : won ? "is-win" : "is-loss";
+  const oppTone = isVoid ? "is-void" : won ? "is-loss" : "is-win";
+  const myEloHtml = renderEloChangeHtml(entry.eloBefore, entry.eloAfter, entry.delta, { isVoid });
+  const oppDeltaVal = entry.opponentDelta !== undefined ? integer(entry.opponentDelta) : -integer(entry.delta);
+  const hasOppElo = Number(entry.opponentEloBefore) > 0 && Number(entry.opponentEloAfter) > 0;
+  const oppDeltaHtml = hasOppElo
+    ? renderEloChangeHtml(entry.opponentEloBefore, entry.opponentEloAfter, oppDeltaVal, { isVoid })
+    : isVoid
+      ? `<span class="mcard-elo-seq">不计分</span>`
+      : `<span class="mcard-elo-seq">${won ? "落败" : "获胜"}</span><span class="mcard-delta ${won ? "down" : "up"}">${won ? `−${Math.abs(oppDeltaVal)}` : `+${Math.abs(oppDeltaVal)}`}</span>`;
+  const outcomeHtml = hasDuration
+    ? `<strong class="mcard-clock">${renderClockHtml(entry.durationMs)}</strong>`
+    : `<span class="mcard-reason${isVoid ? " is-void" : ""}">${esc(resolveEndReason(entry))}</span>`;
 
-  return `<article class="chronicle-item">
-    <div class="chronicle-rail" aria-hidden="true">
-      <span class="chronicle-node ${result.cardClass}">${icon(result.nodeIcon)}</span>
-    </div>
-    <div class="chronicle-card ${result.cardClass}" data-match-key="${esc(key)}">
-      <div class="chronicle-head-click">
-        <div class="chronicle-hero">
-          <div class="chronicle-side ${result.cardClass}">
-            <div class="chronicle-role-row">
-              <span class="chronicle-role-badge ${result.cardClass}">${result.badge}</span>
-            </div>
-            <div class="chronicle-player-line">
-              <i class="chronicle-tier-dot" style="background:${myColor}" aria-hidden="true"></i>
-              <span class="duel-name">我方</span>
-              <span class="delta-pill ${isVoid ? "neutral" : change >= 0 ? "up" : "down"}">${isVoid ? "±0" : esc(delta(change))}</span>
-            </div>
-            <div class="chronicle-elo-line mono">${esc(eloSeq)}</div>
-          </div>
-
-          <div class="chronicle-center">
-            <span class="chronicle-clock-kicker">${isVoid ? "VOID MATCH" : hasDuration ? "MATCH TIME" : "NO CLOCK"}</span>
-            <strong class="duel-clock${hasDuration ? "" : " is-empty"}">${hasDuration ? renderClockHtml(entry.durationMs) : `<span class="clock-main">—</span>`}</strong>
-            <span class="duel-center-note">${isVoid ? "本局作废不计分" : esc(format.short)}</span>
-          </div>
-
-          <div class="chronicle-side is-loss">
-            <div class="chronicle-role-row">
-              <span class="chronicle-role-badge ${isVoid ? "is-void" : entry.won ? "is-loss" : "is-win"}">${isVoid ? "VOID" : entry.won ? "DEFEAT" : "WINNER"}</span>
-            </div>
-            <div class="chronicle-player-line">
-              <a class="duel-name" href="#/player/${encodeURIComponent(entry.opponentSteamId)}">${esc(oppName)}</a>
-            </div>
-            <div class="chronicle-elo-line mono">${isVoid ? "双方均不计分" : entry.won ? "对手落败" : "对手获胜"}</div>
-          </div>
-        </div>
-
-        <div class="race-tracks" aria-label="本局双方攀爬进度对比">
-          <div class="race-track-row ${isVoid ? "is-void" : entry.won ? "is-win" : "is-loss"}">
-            <span class="race-track-name">我方</span>
-            <div class="race-track-rail"><i style="width:${percent(myProgress)}"></i></div>
-            <span class="race-track-pct mono">${percent(myProgress)}</span>
-          </div>
-          <div class="race-track-row ${isVoid ? "is-void" : entry.won ? "is-loss" : "is-win"}">
-            <span class="race-track-name">${esc(oppName)}</span>
-            <div class="race-track-rail"><i style="width:${percent(oppProgress)}"></i></div>
-            <span class="race-track-pct mono">${percent(oppProgress)}</span>
-          </div>
-        </div>
-
-        <div class="chronicle-foot">
-          <div class="chronicle-tags">
-            <span class="chronicle-when" title="${esc(fullTime(entry.settledAt))}">${esc(fullTime(entry.settledAt))} · ${esc(timeAgo(entry.settledAt))}</span>
-            ${playstyleTag(entry.playstyle)}
-            <span class="tag tag-format">${esc(format.name)}</span>
-            <span class="tag">${esc(ascent)}</span>
-            ${routeTag}
-            ${Number(entry.ascent) >= 8 ? `<span class="tag tag-warn">强制天底</span>` : ""}
-            ${metaBits.length ? `<span class="duel-foot-meta">${esc(metaBits.join(" · "))}</span>` : ""}
-            ${entry.inviteCode ? `<span class="match-invite">${esc(entry.inviteCode)}</span>` : ""}
-          </div>
-          <button type="button" class="chronicle-toggle" aria-expanded="false">
-            <span class="toggle-text-closed">赛段详情</span>
-            <span class="toggle-text-open">收起详情</span>
-            ${icon("chevron")}
-          </button>
-        </div>
+  return `<article class="mcard ${myTone}" data-match-key="${esc(key)}">
+    <div class="mcard-main" role="button" tabindex="0" aria-expanded="false">
+      <div class="mcard-side ${myTone}">
+        <span class="mcard-name">${esc(selfName)}</span>
+        <div class="mcard-elo mono">${myEloHtml}</div>
       </div>
-      <div class="match-detail" aria-hidden="true" inert><div class="match-detail-clip"></div></div>
+      <span class="mcard-vs" aria-hidden="true">vs</span>
+      <div class="mcard-side ${oppTone}">
+        <a class="mcard-name" href="#/player/${encodeURIComponent(entry.opponentSteamId)}">${esc(oppName)}</a>
+        <div class="mcard-elo mono">${oppDeltaHtml}</div>
+      </div>
+      <div class="mcard-outcome">
+        ${outcomeHtml}
+        <span class="mcard-chevron" aria-hidden="true">${icon("chevron")}</span>
+      </div>
     </div>
+    <div class="mcard-drawer" aria-hidden="true" inert><div class="mcard-drawer-clip"></div></div>
   </article>`;
 }
 

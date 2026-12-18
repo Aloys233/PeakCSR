@@ -55,7 +55,7 @@ export function playerName(player) {
 export function flag(country) {
   const code = String(country || "").trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) return "";
-  return `<span class="flag" title="${code}"><img src="./assets/flags/${code.toLowerCase()}.png" alt="" width="18" height="12" loading="lazy" decoding="async" data-flag-img></span>`;
+  return `<span class="flag" data-tip="国家/地区 · ${code}"><img src="./assets/flags/${code.toLowerCase()}.png" alt="" width="18" height="12" loading="lazy" decoding="async" data-flag-img></span>`;
 }
 
 export function tag(text, className = "") {

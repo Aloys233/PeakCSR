@@ -1,6 +1,7 @@
 import { clockMs, dateTime, integer, snapshotTime } from "../../core/format.js";
 import { esc, emptyState, flag } from "../../core/dom.js";
 import { biomeInfo, displayName, playstyleInfo, TRACKABLE_BIOMES } from "../../core/game.js";
+import { gradeChipButton, gradePill } from "../../core/grade.js";
 
 export const SR_KINDS = [
   { key: "allpeak", name: "全山标准", wire: "allpeak", subKey: 0, category: 0, note: "从海岸到顶峰完整登顶" },
@@ -30,10 +31,20 @@ export function speedrunHero() {
 }
 
 export function speedrunToolbar(kind, playstyle, view) {
-  const kindButtons = SR_KINDS.map((item) => `<button type="button" class="pill${item.key === kind ? " selected" : ""}" aria-pressed="${item.key === kind}" data-sr-kind="${item.key}">${esc(item.name)}</button>`).join("");
+  const kindButtons = SR_KINDS.map((item) => {
+    const active = item.key === kind;
+    if (item.ascent !== undefined) {
+      return gradeChipButton(item.ascent, {
+        label: item.name,
+        pressed: active,
+        attrs: `data-sr-kind="${item.key}"`
+      });
+    }
+    return `<button type="button" class="pill${active ? " selected" : ""}" aria-pressed="${active}" data-sr-kind="${item.key}">${esc(item.name)}</button>`;
+  }).join("");
   return `<section class="sr-toolbar notice-sheet enter" aria-label="速通榜筛选">
     <div class="sr-toolbar-row">
-      <div class="pill-group" role="group" aria-label="榜单类别">${kindButtons}</div>
+      <div class="pill-group grades" role="group" aria-label="榜单类别">${kindButtons}</div>
       <div class="sr-toolbar-right">
         <div class="pill-group" role="group" aria-label="玩法">
           <button type="button" class="pill${playstyle === 0 ? " selected" : ""}" aria-pressed="${playstyle === 0}" data-sr-playstyle="0">标准</button>
@@ -93,7 +104,7 @@ export function speedrunBoard(entries, kind, playstyle, view, offset, total, ref
     <div class="sheet-head"><div class="section-heading section-compact">
       <div>
         <div class="eyebrow">${esc(playstyleInfo(playstyle).name)} · ${isAvg ? "AVG" : "BEST"}</div>
-        <h2 id="sr-board-title">${esc(info.name)}${esc(biomeTitle)} ${isAvg ? "平均榜" : "最佳榜"}</h2>
+        <h2 id="sr-board-title" class="sr-board-title">${info.ascent !== undefined ? `${gradePill(info.ascent)} ` : esc(info.name)}${esc(biomeTitle)} ${isAvg ? "平均榜" : "最佳榜"}</h2>
         <p>${esc(info.note)}</p>
       </div>
       <div class="sr-meta"><span>共 ${integer(total)} 位玩家</span><span>${refreshedAt ? `刷新于 ${esc(snapshotTime(refreshedAt))}` : ""}</span></div>

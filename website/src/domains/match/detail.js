@@ -27,17 +27,17 @@ function compactSplitTime(ms) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
-// 复刻截图风格差值：+11.9 / +23.1 / +1:05.2
+// 复刻截图风格差值：+11.9 / +23.1 / +1:05.2（先按 0.1s 取整再进位，防止出现 +1:60.0）
 function compactLag(lagMs) {
-  const raw = Math.abs(Number(lagMs) || 0);
-  const sec = raw / 1000;
-  if (sec < 0.05) return "";
-  if (sec >= 60) {
-    const m = Math.floor(sec / 60);
-    const s = (sec % 60).toFixed(1).padStart(4, "0");
-    return `+${m}:${s}`;
+  const tenths = Math.round(Math.abs(Number(lagMs) || 0) / 100);
+  if (tenths <= 0) return "";
+  if (tenths >= 600) {
+    const m = Math.floor(tenths / 600);
+    const rem = tenths % 600;
+    const whole = String(Math.floor(rem / 10)).padStart(2, "0");
+    return `+${m}:${whole}.${rem % 10}`;
   }
-  return `+${sec.toFixed(1)}`;
+  return `+${(tenths / 10).toFixed(1)}`;
 }
 
 function alignSplits(leftSplits, rightSplits) {
@@ -339,8 +339,15 @@ async function copyText(text) {
   area.style.opacity = "0";
   document.body.appendChild(area);
   area.select();
-  document.execCommand("copy");
-  area.remove();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } finally {
+    area.remove();
+  }
+  if (!copied) {
+    throw new Error("Fallback copy command failed");
+  }
 }
 
 export function bindMatchFeed(container, metaByKey, { autoExpandKey = "" } = {}) {

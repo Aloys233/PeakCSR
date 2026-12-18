@@ -78,6 +78,10 @@ let atlasState = "idle"; // idle | loading | ready | missing
 let atlasData = null;
 const atlasListeners = new Set();
 
+export function getItemAtlasState() {
+  return atlasState;
+}
+
 export function ensureItemAtlas(onReady) {
   if (typeof onReady === "function") {
     if (atlasState === "ready") {

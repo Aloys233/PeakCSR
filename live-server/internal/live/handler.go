@@ -2,12 +2,15 @@ package live
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"time"
 )
+
+const sseWriteTimeout = 10 * time.Second
 
 type ServerConfig struct {
 	SharedSalt        string
@@ -120,13 +123,14 @@ func (h *Handler) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.limiter.Allow("sid|"+payload.SteamID, now) {
-		h.writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limited"})
+	if h.cfg.RequireSignature && !VerifyPushSignature(&payload, h.cfg.SharedSalt, now, h.cfg.MaxClockSkew) {
+		h.writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "invalid signature"})
 		return
 	}
 
-	if h.cfg.RequireSignature && !VerifyPushSignature(&payload, h.cfg.SharedSalt, now, h.cfg.MaxClockSkew) {
-		h.writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "invalid signature"})
+	// 仅在签名校验通过后再扣减 SteamID 配额，避免无效签名耗尽合法玩家额度
+	if !h.limiter.Allow("sid|"+payload.SteamID, now) {
+		h.writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limited"})
 		return
 	}
 
@@ -219,11 +223,11 @@ func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		h.writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "streaming unsupported"})
 		return
 	}
+	rc := http.NewResponseController(w)
 
 	ip := ExtractClientIP(r, h.cfg.TrustProxy)
 	sub, initPayload, accepted := h.hub.Subscribe(ip)
@@ -239,11 +243,28 @@ func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	writeAndFlush := func(writeFn func() error) bool {
+		if err := rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		if err := writeFn(); err != nil {
+			return false
+		}
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		// 写完清除本次 deadline，保持长连接在空闲心跳间隔内不被误断
+		_ = rc.SetWriteDeadline(time.Time{})
+		return true
+	}
+
 	// 告知客户端断线后建议 4 秒重连，避免网络抖动时高频重连风暴
-	if _, err := fmt.Fprintf(w, "retry: 4000\nevent: snapshot\ndata: %s\n\n", initPayload); err != nil {
+	if !writeAndFlush(func() error {
+		_, err := fmt.Fprintf(w, "retry: 4000\nevent: snapshot\ndata: %s\n\n", initPayload)
+		return err
+	}) {
 		return
 	}
-	flusher.Flush()
 
 	pingTicker := time.NewTicker(h.cfg.HeartbeatInterval)
 	defer pingTicker.Stop()
@@ -253,19 +274,22 @@ func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case msg, open := <-sub.Messages():
-			if !open {
+		case <-sub.Done():
+			return
+		case msg := <-sub.Messages():
+			if !writeAndFlush(func() error {
+				_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", msg.event, msg.data)
+				return err
+			}) {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", msg.event, msg.data); err != nil {
-				return
-			}
-			flusher.Flush()
 		case <-pingTicker.C:
-			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+			if !writeAndFlush(func() error {
+				_, err := io.WriteString(w, ": ping\n\n")
+				return err
+			}) {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

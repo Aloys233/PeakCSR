@@ -29,11 +29,8 @@ func VerifyPushSignature(p *PushPayload, salt string, now time.Time, maxSkew tim
 		return false
 	}
 	if maxSkew > 0 {
-		diff := now.Sub(time.UnixMilli(p.TS))
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff > maxSkew {
+		ts := time.UnixMilli(p.TS)
+		if ts.Before(now.Add(-maxSkew)) || ts.After(now.Add(maxSkew)) {
 			return false
 		}
 	}
@@ -42,21 +39,12 @@ func VerifyPushSignature(p *PushPayload, salt string, now time.Time, maxSkew tim
 }
 
 // ExtractClientIP 在受信任本机反代（Caddy）后提取真实客户端 IP。
+// 仅信任由本机 Caddy 覆盖写入的 X-Forwarded-For，忽略易被直连客户端伪造的 CF-Connecting-IP / X-Real-IP。
 func ExtractClientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
-		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-			if ip := net.ParseIP(cf); ip != nil {
-				return ip.String()
-			}
-		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			first := strings.TrimSpace(strings.Split(xff, ",")[0])
 			if ip := net.ParseIP(first); ip != nil {
-				return ip.String()
-			}
-		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			if ip := net.ParseIP(xri); ip != nil {
 				return ip.String()
 			}
 		}
@@ -104,31 +92,32 @@ func (rl *RateLimiter) Allow(key string, now time.Time) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
+	// 先查已有桶，确保未过期的活跃限流状态绝不会被驱逐或重置
+	if b, ok := rl.buckets[key]; ok {
+		if now.Sub(b.windowStart) >= rl.window {
+			b.windowStart = now
+			b.count = 1
+			return true
+		}
+		if b.count >= rl.limit {
+			return false
+		}
+		b.count++
+		return true
+	}
+
+	// 新 key 准入前若满表，仅清理已过期桶；若依然满表则拒绝新 key，保留全部活跃桶
 	if len(rl.buckets) >= rl.maxKeys {
 		for k, b := range rl.buckets {
 			if now.Sub(b.windowStart) >= rl.window {
 				delete(rl.buckets, k)
 			}
 		}
-		// 仍超界时直接清理最旧的一批，防止内存无界增长
 		if len(rl.buckets) >= rl.maxKeys {
-			for k := range rl.buckets {
-				delete(rl.buckets, k)
-				if len(rl.buckets) < rl.maxKeys/2 {
-					break
-				}
-			}
+			return false
 		}
 	}
 
-	b, ok := rl.buckets[key]
-	if !ok || now.Sub(b.windowStart) >= rl.window {
-		rl.buckets[key] = &rateBucket{windowStart: now, count: 1}
-		return true
-	}
-	if b.count >= rl.limit {
-		return false
-	}
-	b.count++
+	rl.buckets[key] = &rateBucket{windowStart: now, count: 1}
 	return true
 }

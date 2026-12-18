@@ -100,12 +100,15 @@ export function biomeBySig(sig) {
 }
 
 // 从接口字段或分段记录还原 5 槽位群系签名 [slot0..slot4]
-function extractFullMountainSlots(meta, detail) {
-  const slots = ["S", "", "", "", ""];
-  const rawCode = String(meta?.biomeCode || detail?.biomeCode || meta?.biomeLabel || "")
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z]/g, "");
+// observedOnly=true 时仅使用已实际观测到的分段/当前群系，绝不向后推断未到达群系（严守实时观战盲打红线）
+function extractFullMountainSlots(meta, detail, { observedOnly = false } = {}) {
+  const slots = observedOnly ? ["", "", "", "", ""] : ["S", "", "", "", ""];
+  const rawCode = observedOnly
+    ? ""
+    : String(meta?.biomeCode || detail?.biomeCode || meta?.biomeLabel || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z]/g, "");
 
   if (rawCode.length >= 4) {
     // 4 位路线码（如 SRMV / STAG）展开为 5 个真实攀爬段
@@ -133,17 +136,19 @@ function extractFullMountainSlots(meta, detail) {
     const slot = SLOT_BY_SIG[sig];
     if (slot === undefined) continue;
     if (!slots[slot]) slots[slot] = sig;
-    if (sig === "V" && !slots[4]) slots[4] = "K";
-    if (sig === "K" && !slots[3]) slots[3] = "V";
-    if (sig === "G" && !slots[4]) slots[4] = "W";
-    if (sig === "W" && !slots[3]) slots[3] = "G";
+    if (!observedOnly) {
+      if (sig === "V" && !slots[4]) slots[4] = "K";
+      if (sig === "K" && !slots[3]) slots[3] = "V";
+      if (sig === "G" && !slots[4]) slots[4] = "W";
+      if (sig === "W" && !slots[3]) slots[3] = "G";
+    }
   }
 
   return slots;
 }
 
 // 解析单群系冲刺所跑的群系签名列表（1 段或 2 段）
-function extractSprintSigs(meta, detail) {
+function extractSprintSigs(meta, detail, { observedOnly = false } = {}) {
   const allSplits = [
     ...(Array.isArray(detail?.mySplits) ? detail.mySplits : []),
     ...(Array.isArray(detail?.oppSplits) ? detail.oppSplits : [])
@@ -153,6 +158,15 @@ function extractSprintSigs(meta, detail) {
     const info = biomeByKey(item?.key);
     if (!info || info.sig === "P" || info.sig === "N") continue;
     if (!seen.includes(info.sig)) seen.push(info.sig);
+  }
+  if (observedOnly) {
+    // 实时盲打模式：火山/雾沼后段尚未到达时仅保留未知占位宽度，不剧透熔炉/城塞名称与配色
+    if (seen.includes("V") && !seen.includes("K")) seen.push("");
+    if (seen.includes("G") && !seen.includes("W")) seen.push("");
+    if (seen.includes("K") && !seen.includes("V")) seen.unshift("");
+    if (seen.includes("W") && !seen.includes("G")) seen.unshift("");
+    if (seen.length > 0) return seen.slice(0, 2);
+    return [""];
   }
   if (seen.includes("V") && !seen.includes("K")) seen.push("K");
   if (seen.includes("K") && !seen.includes("V")) seen.unshift("V");
@@ -208,7 +222,7 @@ export function resolveBiomeRouteCode(meta, detail = null) {
 }
 
 // 生成按真实锚点链占比拼接的分段进度条模型
-export function resolveProgressSegments(meta, detail = null) {
+export function resolveProgressSegments(meta, detail = null, { observedOnly = false } = {}) {
   const format = Number(meta?.format);
   const customWeights = Array.isArray(detail?.segmentWeights) && detail.segmentWeights.length
     ? detail.segmentWeights
@@ -217,7 +231,7 @@ export function resolveProgressSegments(meta, detail = null) {
       : null;
 
   if (format === 2) {
-    const sigs = extractSprintSigs(meta, detail);
+    const sigs = extractSprintSigs(meta, detail, { observedOnly });
     const weights = customWeights && customWeights.length === sigs.length
       ? customWeights
       : sigs.length === 2
@@ -233,7 +247,7 @@ export function resolveProgressSegments(meta, detail = null) {
       return {
         index: idx,
         sig,
-        name: info ? info.name : `赛段 ${idx + 1}`,
+        name: info ? info.name : observedOnly ? "未知地貌" : `赛段 ${idx + 1}`,
         color: info ? info.hex : "",
         known: Boolean(info),
         ratio,
@@ -244,12 +258,14 @@ export function resolveProgressSegments(meta, detail = null) {
     });
   }
 
-  const slots = extractFullMountainSlots(meta, detail);
+  const slots = extractFullMountainSlots(meta, detail, { observedOnly });
   const weights = customWeights && customWeights.length === 5
     ? customWeights
     : FULL_MOUNTAIN_ANCHOR_WEIGHTS;
   const total = weights.reduce((acc, w) => acc + Math.max(1, Number(w) || 0), 0) || 1;
-  const fallbackNames = ["海岸", "雨林 / 森蕈", "雪山 / 方山", "火山 / 雾沼", "熔炉 / 城塞"];
+  const fallbackNames = observedOnly
+    ? ["未知地貌", "未知地貌", "未知地貌", "未知地貌", "未知地貌"]
+    : ["海岸", "雨林 / 森蕈", "雪山 / 方山", "火山 / 雾沼", "熔炉 / 城塞"];
   let cursor = 0;
   return slots.map((sig, idx) => {
     const ratio = Math.max(1, Number(weights[idx]) || 0) / total;
@@ -270,8 +286,10 @@ export function resolveProgressSegments(meta, detail = null) {
   });
 }
 
-// 非登顶完赛原因解析（绝不返回 --:--.--- 占位符）
+// 完赛原因解析（绝不返回 --:--.--- 占位符）
 const END_REASON_MAP = {
+  summit: "登顶完赛",
+  peak: "登顶完赛",
   loser_died: "败方阵亡",
   opp_died: "败方阵亡",
   died: "败方阵亡",
@@ -300,7 +318,8 @@ export function resolveEndReason(match) {
   }
   const method = String(match?.verifyMethod || "").trim().toLowerCase();
   if (method === "opponent_absent" || method === "opponent_removed") return "败方主动退出游戏";
-  if (method === "reporter_self_loss") return "败方主动投降";
+  // reporter_self_loss 仅代表上报方认负，服务端无法区分阵亡或主动投降，使用中性文案避免误判投降
+  if (method === "reporter_self_loss") return "未登顶完赛";
   return "败方阵亡";
 }
 

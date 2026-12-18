@@ -613,6 +613,9 @@ namespace PeakCSR
                 ? SprintRoutePool.Roll(session.Ascent, Mathf.Max(2, _gw.SprintBiomeCount()), rng)
                 : 0;
 
+            // 显式记录房间可见性, 严禁以 IsRatedMatch 替代 (公开不计分局仍可公开观战)
+            session.IsPrivateLobby = !isPublicLobby;
+
             // 开打前不透露地图与群系, 日志里也不带
             session.StatusMessage = CsrLoc.T(isPublicLobby ? "status.creating" : "status.creating_private");
             PcsrLog.LogInfo("[PeakCSR] 正在创建 PCSR 1v1 房间 (公开=" + isPublicLobby
@@ -661,6 +664,11 @@ namespace PeakCSR
             session.LevelIndex = race.LevelIndex;
             session.Ascent = race.Ascent;
             session.Route = race.Route;
+            bool raceIsPublic;
+            if (LiveMatchFeedService.TryReadRaceIsPublic(race, out raceIsPublic))
+            {
+                session.IsPrivateLobby = !raceIsPublic;
+            }
 
             // 登记本局路线区间, 供分段采集裁剪使用
             session.Splits.Clear();

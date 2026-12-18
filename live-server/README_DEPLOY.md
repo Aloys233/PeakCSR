@@ -2,7 +2,7 @@
 
 `pcsr-live` 是运行在 VPS 本机的超轻量 Go 单二进制内存聚合服务，专门承接 **游戏客户端赛中实时状态推送** 与 **网页端 0 延迟 SSE 直播流**。
 
-- **0 额外 Cloudflare Worker / D1 消耗**：赛中进度、体力条、物品栏、分段打卡全在 VPS 内存聚合并扇出；仅对新出现的 `steamId` 异步拉一次 `/api/profile` 并缓存 8 分钟。
+- **赛中遥测与 SSE 绕过 Workers**：赛中进度、体力条、物品栏、分段打卡与 SSE 直播流全在 VPS 内存聚合并扇出；仅当玩家档案未命中或 8 分钟缓存过期时，异步向上游 `PCSR_PROFILE_API_BASE` 请求一次 `/api/profile`（同一 `steamId` 过期后回流会再次触发刷新）。
 - **不暴露房间邀请码**：客户端上报的 `roomCode` 在服务端立刻转为单向 SHA-256 匿名 ID（`m_xxxxxxxxxxxx`），绝不泄露给前端。
 - **严守盲打红线**：协议不含 `seed`、`levelIndex` 或未到达的后续群系路线。
 
@@ -59,16 +59,23 @@ curl -s http://127.0.0.1:8788/api/live/health
 在现有 `pcsr.dbjd.cafenya.top` 站点块中，**放在通用 `/api/*` 反代 Cloudflare Worker 之前**：
 
 ```caddyfile
-# SSE 长连接：关闭输出缓冲，不套 gzip/zstd，收到即推
+# SSE 长连接：关闭输出缓冲，不套 gzip/zstd，收到即推；剥离客户端伪造头并由 Caddy 写入真实 IP
 handle /api/live/stream {
     reverse_proxy 127.0.0.1:8788 {
         flush_interval -1
+        header_up -CF-Connecting-IP
+        header_up -X-Real-IP
+        header_up X-Forwarded-For {remote_host}
     }
 }
 
-# 客户端赛中上报、快照与健康检查：直走本机 Go 内存服务
+# 客户端赛中上报、快照、曲线与健康检查：直走本机 Go 内存服务
 handle /api/live/* {
-    reverse_proxy 127.0.0.1:8788
+    reverse_proxy 127.0.0.1:8788 {
+        header_up -CF-Connecting-IP
+        header_up -X-Real-IP
+        header_up X-Forwarded-For {remote_host}
+    }
 }
 ```
 

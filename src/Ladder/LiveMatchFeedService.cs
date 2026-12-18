@@ -32,15 +32,16 @@ namespace PeakCSR
         private bool _inFlight;
         private float _inFlightStartedAt = -1f;
         private float _nextPushAt;
+        private float _retryAfterAt;
         private float _lastSentAt = -999f;
         private float _nextAffSampleAt;
         private int _consecutiveFailures;
 
-        // 上次上报的状态指纹: 变化时立刻触发 0 延迟补推 (受 MinEventPushIntervalSeconds 防抖)
+        // 上次上报的状态指纹: 变化时立刻触发 0 延迟补推 (受 MinEventPushIntervalSeconds 防抖与失败退避约束)
         private string _lastRoomCode = "";
         private string _lastPhase = "";
         private string _lastEventSig = "";
-        private bool _sentFinishedForRoom;
+        private string _ackedFinishedRoomCode = "";
         private int _lastReportedProgressBucket = -1;
 
         public void Initialize(PlayerProfileBridge profile)
@@ -88,6 +89,7 @@ namespace PeakCSR
             // 1) 观战者轻量心跳 (统计房内观战人数)
             if (TryBuildSpectatorPush(mySteamId, out string specRoom, out JObject specPayload))
             {
+                if (now < _retryAfterAt) return;
                 bool roomChanged = !string.Equals(specRoom, _lastRoomCode, StringComparison.OrdinalIgnoreCase)
                     || _lastPhase != "spectating";
                 if (!roomChanged && now < _nextPushAt) return;
@@ -99,37 +101,41 @@ namespace PeakCSR
             MatchCoordinator mc = MatchCoordinator.Instance;
             MatchSession s = mc != null ? mc.CurrentSession : null;
 
-            string phase = ResolveMatchPhase(s);
-            string roomCode = s != null ? NormalizeRoomCode(s.InviteCode) : "";
+            // 私密邀请房严禁推送到公开实时观战流 (不以 IsRatedMatch 代替: 公开不计分局仍可观战)
+            bool eligibleForPublicFeed = s != null && !s.IsPrivateLobby;
+            string phase = eligibleForPublicFeed ? ResolveMatchPhase(s) : "";
+            string roomCode = eligibleForPublicFeed ? NormalizeRoomCode(s.InviteCode) : "";
 
-            // 刚离开之前的活跃房间 -> 补发一次 leave 通知服务端清理/标离线
+            // 刚离开之前的活跃公开房间 -> 补发一次 leave 通知服务端清理/标离线
             if ((string.IsNullOrEmpty(phase) || string.IsNullOrEmpty(roomCode))
                 && !string.IsNullOrEmpty(_lastRoomCode)
                 && _lastPhase != "leave"
                 && _lastPhase != "finished")
             {
+                if (now < _retryAfterAt) return;
                 JObject leavePayload = BuildLeavePayload(mySteamId, _lastRoomCode);
                 string leavingRoom = _lastRoomCode;
                 _lastRoomCode = "";
                 _lastPhase = "leave";
                 _lastEventSig = "";
-                _sentFinishedForRoom = false;
+                _ackedFinishedRoomCode = "";
                 Dispatch(liveBaseUrl, leavingRoom, "leave", leavePayload, ActivePushIntervalSeconds, now);
                 return;
             }
 
             if (string.IsNullOrEmpty(phase) || string.IsNullOrEmpty(roomCode)) return;
 
-            // 换房重置终局标记
+            // 换房重置终局确认标记
             if (!string.Equals(roomCode, _lastRoomCode, StringComparison.OrdinalIgnoreCase))
             {
-                _sentFinishedForRoom = false;
+                _ackedFinishedRoomCode = "";
                 _lastEventSig = "";
                 _lastReportedProgressBucket = -1;
             }
 
-            // 终局只补推一次最终结果，随后交由服务端滞留 2 分钟自动收尾
-            if (phase == "finished" && _sentFinishedForRoom)
+            // 终局仅在服务端 2xx 确认后停止补推，失败时按退避用新鲜时间戳与签名重试
+            bool finishedAcked = string.Equals(_ackedFinishedRoomCode, roomCode, StringComparison.OrdinalIgnoreCase);
+            if (phase == "finished" && finishedAcked)
             {
                 return;
             }
@@ -165,11 +171,19 @@ namespace PeakCSR
                     }
                 }
             }
+
+            // 失败退避优先于任何事件防抖或心跳分支，避免服务端 503 期间进度变化持续刷请求
+            if (now < _retryAfterAt)
+            {
+                return;
+            }
+
             int progBucket = Mathf.RoundToInt(snap.Progress * 200f); // 每 0.5% 进度变动感知一次
 
             bool importantChanged =
                 !string.Equals(roomCode, _lastRoomCode, StringComparison.OrdinalIgnoreCase)
                 || phase != _lastPhase
+                || (phase == "finished" && !finishedAcked)
                 || !string.Equals(snap.EventSignature, _lastEventSig, StringComparison.Ordinal)
                 || (phase == "running" && Math.Abs(progBucket - _lastReportedProgressBucket) >= 2);
 
@@ -185,7 +199,6 @@ namespace PeakCSR
             JObject payload = BuildMatchPayload(s, mySteamId, roomCode, phase, snap);
             _lastEventSig = snap.EventSignature;
             _lastReportedProgressBucket = progBucket;
-            if (phase == "finished") _sentFinishedForRoom = true;
 
             Dispatch(liveBaseUrl, roomCode, phase, payload, ActivePushIntervalSeconds, now);
         }
@@ -200,10 +213,10 @@ namespace PeakCSR
                 _lastRoomCode = roomCode;
                 _lastPhase = phase;
             }
-            StartCoroutine(SendPushRoutine(baseUrl + "/api/live/push", payload, baseInterval));
+            StartCoroutine(SendPushRoutine(baseUrl + "/api/live/push", roomCode, phase, payload, baseInterval));
         }
 
-        private IEnumerator SendPushRoutine(string url, JObject payload, float baseInterval)
+        private IEnumerator SendPushRoutine(string url, string roomCode, string phase, JObject payload, float baseInterval)
         {
             string json = payload.ToString(Newtonsoft.Json.Formatting.None);
             byte[] bodyRaw = Encoding.UTF8.GetBytes(json);
@@ -226,6 +239,11 @@ namespace PeakCSR
             if (ok)
             {
                 _consecutiveFailures = 0;
+                _retryAfterAt = 0f;
+                if (phase == "finished" && !string.IsNullOrEmpty(roomCode))
+                {
+                    _ackedFinishedRoomCode = roomCode;
+                }
             }
             else
             {
@@ -243,9 +261,12 @@ namespace PeakCSR
             if (_consecutiveFailures > 0)
             {
                 int idx = Mathf.Min(_consecutiveFailures - 1, RetryBackoffSeconds.Length - 1);
-                _nextPushAt = now + RetryBackoffSeconds[idx];
+                float backoffUntil = now + RetryBackoffSeconds[idx];
+                _retryAfterAt = backoffUntil;
+                _nextPushAt = backoffUntil;
                 return;
             }
+            _retryAfterAt = 0f;
             _nextPushAt = now + normalInterval;
         }
 
@@ -299,6 +320,8 @@ namespace PeakCSR
                 if (!PcsrLiveRaceGate.IsWatchingOthers() || !PcsrLiveRaceGate.IsPcsrRoom()) return false;
                 RaceInfo race = PcsrLiveRaceGate.CurrentRace;
                 if (race == null) return false;
+                bool raceIsPublic;
+                if (TryReadRaceIsPublic(race, out raceIsPublic) && !raceIsPublic) return false;
                 roomCode = NormalizeRoomCode(race.InviteCode);
                 if (string.IsNullOrEmpty(roomCode)) return false;
 
@@ -409,18 +432,8 @@ namespace PeakCSR
             {
                 string winner = ResolveFinishedWinner(s, steamId);
                 if (!string.IsNullOrEmpty(winner)) root["winner"] = winner;
-                if (s.MatchVoided)
-                {
-                    root["endReason"] = "void";
-                }
-                else if (s.SelfPeakMs > 0 || s.OppPeakMs > 0)
-                {
-                    root["endReason"] = "peak";
-                }
-                else if (s.SelfDeaths > 0 || s.OppDeaths > 0 || s.OppDiedReceived)
-                {
-                    root["endReason"] = "died";
-                }
+                string endReason = ResolveFinishedEndReason(s);
+                if (!string.IsNullOrEmpty(endReason)) root["endReason"] = endReason;
             }
 
             // 对手兜底快照: 让单方更新新客户端时网页依然完整显示 1v1 双方进度
@@ -447,13 +460,51 @@ namespace PeakCSR
             return root;
         }
 
+        // 反射安全读取 RaceInfo 的公开性标记 (兼容不同版本 RankedPeak 契约)
+        internal static bool TryReadRaceIsPublic(RaceInfo race, out bool isPublic)
+        {
+            isPublic = false;
+            if (race == null) return false;
+            try
+            {
+                Type t = race.GetType();
+                PropertyInfo prop = t.GetProperty("IsPublic", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (prop != null && prop.PropertyType == typeof(bool))
+                {
+                    isPublic = (bool)prop.GetValue(race, null);
+                    return true;
+                }
+                FieldInfo field = t.GetField("IsPublic", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    ?? t.GetField("isPublic", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (field != null && field.FieldType == typeof(bool))
+                {
+                    isPublic = (bool)field.GetValue(race);
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
         private static string ResolveFinishedWinner(MatchSession s, string mySteamId)
         {
-            if (s.MatchVoided) return "";
+            if (s.MatchVoided || string.Equals(s.SettledEndReason, "void", StringComparison.OrdinalIgnoreCase)) return "";
+            if (!string.IsNullOrEmpty(s.SettledWinnerSteamId)) return s.SettledWinnerSteamId;
             if (s.SelfPeakMs > 0 && (s.OppPeakMs <= 0 || s.SelfPeakMs < s.OppPeakMs)) return mySteamId;
             if (s.OppPeakMs > 0 && (s.SelfPeakMs <= 0 || s.OppPeakMs < s.SelfPeakMs)) return s.OpponentSteamId ?? "";
             if (s.OppDiedReceived && s.SelfDeaths == 0) return mySteamId;
             if (s.SelfDeaths > 0 && !s.OppDiedReceived) return s.OpponentSteamId ?? "";
+            return "";
+        }
+
+        private static string ResolveFinishedEndReason(MatchSession s)
+        {
+            if (s.MatchVoided || string.Equals(s.SettledEndReason, "void", StringComparison.OrdinalIgnoreCase)) return "void";
+            if (!string.IsNullOrEmpty(s.SettledEndReason)) return s.SettledEndReason;
+            if (s.SelfPeakMs > 0 || s.OppPeakMs > 0) return "summit";
+            if (s.SelfDeaths > 0 || s.OppDeaths > 0 || s.OppDiedReceived) return "loser_died";
             return "";
         }
 

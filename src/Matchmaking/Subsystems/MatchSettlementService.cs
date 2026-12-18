@@ -532,6 +532,32 @@ namespace PeakCSR
             session.State = CsMatchState.Finished;
             // 记下给出结论的时刻: 结算后的强制回城以它为准, 与房间是否关掉无关
             session.SettledAt = Time.realtimeSinceStartup;
+            if (isVoid)
+            {
+                session.SettledWinnerSteamId = "";
+                session.SettledEndReason = "void";
+            }
+            else
+            {
+                string settledMyId = _gw != null ? (_gw.MySteamId ?? "") : "";
+                session.SettledWinnerSteamId = iWon ? settledMyId : (session.OpponentSteamId ?? "");
+                if (!string.IsNullOrEmpty(endReason))
+                {
+                    session.SettledEndReason = endReason;
+                }
+                else if (selfSummited || session.SelfPeakMs > 0 || session.OppPeakMs > 0)
+                {
+                    session.SettledEndReason = "summit";
+                }
+                else if (session.SelfDeaths > 0 || session.OppDeaths > 0 || session.OppDiedReceived)
+                {
+                    session.SettledEndReason = "loser_died";
+                }
+                else
+                {
+                    session.SettledEndReason = "";
+                }
+            }
             session.ClearAllVotes();
 
             // 结束音效: 作废局不播 (作废由断线音单独负责)

@@ -6,7 +6,7 @@ import {
 } from "../../core/game.js";
 import { renderSegmentedBar } from "../match/detail.js";
 import { gradePill } from "../../core/grade.js";
-import { renderItemSlotHtml } from "../../core/items.js";
+import { getItemAtlasState, renderItemSlotHtml } from "../../core/items.js";
 import { buildLiveClimbModel, mountClimbCurve, renderClimbCurveShell } from "../../core/climb-curve.js";
 import {
   AFFLICTION_DEFS,
@@ -98,14 +98,15 @@ function compactSplitTime(ms) {
 }
 
 function compactLag(lagMs) {
-  const sec = Math.abs(Number(lagMs) || 0) / 1000;
-  if (sec < 0.05) return "";
-  if (sec >= 60) {
-    const m = Math.floor(sec / 60);
-    const s = (sec % 60).toFixed(1).padStart(4, "0");
-    return `+${m}:${s}`;
+  const tenths = Math.round(Math.abs(Number(lagMs) || 0) / 100);
+  if (tenths <= 0) return "";
+  if (tenths >= 600) {
+    const m = Math.floor(tenths / 600);
+    const rem = tenths % 600;
+    const whole = String(Math.floor(rem / 10)).padStart(2, "0");
+    return `+${m}:${whole}.${rem % 10}`;
   }
-  return `+${sec.toFixed(1)}`;
+  return `+${(tenths / 10).toFixed(1)}`;
 }
 
 function stateBadge(match) {
@@ -214,7 +215,7 @@ function renderInventory(player) {
   if (inv.hasBag) {
     const rawBag = Array.isArray(inv.bag) ? inv.bag : [];
     const bagItems = [];
-    const bagCount = Math.max(4, Math.min(4, rawBag.length));
+    const bagCount = Math.max(4, Math.min(6, rawBag.length));
     for (let i = 0; i < bagCount; i += 1) {
       bagItems.push(renderItemSlotHtml(rawBag[i] || null));
     }
@@ -246,7 +247,8 @@ function resolveLiveSegments(match) {
     {
       mySplits: collectReached(players[0]),
       oppSplits: collectReached(players[1])
-    }
+    },
+    { observedOnly: true }
   );
 }
 
@@ -513,6 +515,8 @@ function renderStatusInner(status, pauseReason) {
   } else if (status === "offline") {
     statusHtml = `<span class="live-conn is-offline"><i aria-hidden="true"></i>重连中</span>
       <button type="button" class="button button-secondary button-compact" id="live-resume-btn">${icon("retry")} 立即重连</button>`;
+  } else if (status === "unsupported") {
+    statusHtml = `<span class="live-conn is-offline"><i aria-hidden="true"></i>暂不支持</span>`;
   }
   return `${statusHtml}${pauseReason ? `<small class="live-pause-note">${esc(pauseReason)}</small>` : ""}`;
 }
@@ -613,7 +617,7 @@ function patchPlayerPanel(el, match, player, stakeDelta, segments) {
 
   const invSlot = el.querySelector(".live-inv-slot");
   if (invSlot) {
-    const invSig = JSON.stringify(player.inv || null) + "|" + Boolean(player.authoritative);
+    const invSig = `${JSON.stringify(player.inv || null)}|${Boolean(player.authoritative)}|${getItemAtlasState()}`;
     if (invSlot.dataset.sig !== invSig) {
       invSlot.dataset.sig = invSig;
       invSlot.innerHTML = renderInventory(player);
@@ -753,6 +757,18 @@ function patchMatchCard(card, match, serverNow, { expanded = false, curveBySteam
 }
 
 // 仅在首次挂载外框；后续全部就地更新，零闪烁
+function buildCardStructSig(match) {
+  const players = Array.isArray(match?.players) ? match.players : [];
+  const pA = players[0] || { elo: 1000 };
+  const pB = players[1] || { elo: 1000 };
+  const maxElo = Math.max(integer(pA.elo, 1000), integer(pB.elo, 1000));
+  const finished = match?.state === "finished" ? 1 : 0;
+  const rated = match?.rated ? 1 : 0;
+  const featured = maxElo >= 1500 && !finished ? 1 : 0;
+  const roster = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
+  return `${roster}#f${finished}r${rated}h${featured}`;
+}
+
 export function patchLiveSection(slot, {
   status = "connecting",
   pauseReason = "",
@@ -772,9 +788,10 @@ export function patchLiveSection(slot, {
     slot.innerHTML = renderLiveSection({ status, pauseReason, matches, affStats, filter, expandedIds, serverNow });
     const visibleInit = filterLiveMatches(matches, filter);
     visibleInit.forEach((match) => {
-      if (!expandedIds.has(match.id)) return;
       const card = slot.querySelector(`.live-card[data-live-id="${CSS.escape(match.id)}"]`);
       if (!card) return;
+      card.dataset.rosterSig = buildCardStructSig(match);
+      if (!expandedIds.has(match.id)) return;
       const segments = resolveLiveSegments(match);
       const curveBySteamId = curves instanceof Map ? curves.get(match.id) : null;
       const eventsBySteamId = curveEvents instanceof Map ? curveEvents.get(match.id) : null;
@@ -850,9 +867,8 @@ export function patchLiveSection(slot, {
     const affBySteamId = affStats instanceof Map ? affStats.get(match.id) : null;
     let card = existing.get(match.id);
     if (card) {
-      // 如果对手从等待变为已就位，重建单张卡片一次以同步完整名称/链接
-      const players = Array.isArray(match.players) ? match.players : [];
-      const rosterSig = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
+      // 当对手名单、终局态(战报链接/焦点标)、计分态(不计分徽章/预测ELO)发生变化时，重建单张卡片一次并保留展开状态
+      const rosterSig = buildCardStructSig(match);
       if (card.dataset.rosterSig && card.dataset.rosterSig !== rosterSig) {
         destroyCardCurve(card);
         const tmp = document.createElement("div");
@@ -876,8 +892,7 @@ export function patchLiveSection(slot, {
       tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: isExpanded, affBySteamId });
       card = tmp.firstElementChild;
       if (card) {
-        const players = Array.isArray(match.players) ? match.players : [];
-        card.dataset.rosterSig = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
+        card.dataset.rosterSig = buildCardStructSig(match);
         listEl.appendChild(card);
         if (isExpanded) {
           syncCardCurve(card, match, resolveLiveSegments(match), curveBySteamId, eventsBySteamId, serverNow, true);

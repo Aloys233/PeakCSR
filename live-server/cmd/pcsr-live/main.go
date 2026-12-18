@@ -64,6 +64,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	serveErrCh := make(chan error, 1)
 	go func() {
 		logger.Info("PeakCSR 实时对局 SSE 服务启动",
 			"addr", addr,
@@ -74,6 +75,7 @@ func main() {
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP 服务异常退出", "error", err)
+			serveErrCh <- err
 			stop()
 		}
 	}()
@@ -89,7 +91,14 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("HTTP 服务优雅关闭超时", "error", err)
 	}
-	logger.Info("实时对局服务已安全退出")
+
+	select {
+	case err := <-serveErrCh:
+		logger.Error("实时对局服务因监听失败非正常退出", "error", err)
+		os.Exit(1)
+	default:
+		logger.Info("实时对局服务已安全退出")
+	}
 }
 
 func envString(key, fallback string) string {

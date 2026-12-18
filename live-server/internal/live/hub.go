@@ -38,32 +38,44 @@ type sseMessage struct {
 }
 
 type Subscriber struct {
-	id   uint64
-	ip   string
-	ch   chan sseMessage
-	done chan struct{}
+	id        uint64
+	ip        string
+	ch        chan sseMessage
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func (s *Subscriber) Messages() <-chan sseMessage {
 	return s.ch
 }
 
+func (s *Subscriber) Done() <-chan struct{} {
+	return s.done
+}
+
+func (s *Subscriber) closeDone() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
+}
+
 type playerSlot struct {
-	steamID       string
-	fallbackName  string
-	fallbackElo   int
-	progress      float64
-	biome         string
-	nadir         bool
-	stamina       *StaminaPayload
-	inv           *InvPayload
-	splits        []SplitPoint
-	down          bool
-	deaths        int
-	peakMs        int64
-	authoritative bool
-	lastSelfAt    time.Time
-	lastSeenAt    time.Time
+	steamID         string
+	fallbackName    string
+	fallbackElo     int
+	progress        float64
+	biome           string
+	nadir           bool
+	stamina         *StaminaPayload
+	inv             *InvPayload
+	splits          []SplitPoint
+	down            bool
+	deaths          int
+	peakMs          int64
+	authoritative   bool
+	lastSelfAt      time.Time
+	lastSeenAt      time.Time
+	lastKnownOnline bool
 
 	// 攀爬曲线: 开赛后相对毫秒 + 进度千分比; 仅内存保存, 随对局清理一起释放
 	curve       []curvePoint
@@ -199,8 +211,7 @@ func (h *Hub) Close() {
 	h.closed = true
 	close(h.stopLoop)
 	for id, sub := range h.subs {
-		close(sub.done)
-		close(sub.ch)
+		sub.closeDone()
 		delete(h.subs, id)
 	}
 	h.ipConns = make(map[string]int)
@@ -273,8 +284,7 @@ func (h *Hub) Unsubscribe(sub *Subscriber) {
 				h.ipConns[sub.ip] = c - 1
 			}
 		}
-		close(sub.done)
-		close(sub.ch)
+		sub.closeDone()
 	}
 	h.mu.Unlock()
 }
@@ -307,6 +317,7 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 		if pl, ok := m.players[p.SteamID]; ok {
 			// 让该玩家标记为离线；如果房间还在 loading/countdown 没人了就立刻移除
 			pl.lastSelfAt = time.Time{}
+			pl.lastKnownOnline = false
 			if m.state == "loading" || m.state == "countdown" {
 				anyAlive := false
 				for _, other := range m.players {
@@ -387,6 +398,13 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 		h.roomByID[matchID] = p.RoomCode
 	}
 
+	// 先核验/分配上报方槽位：已满 2 人房拒绝陌生第三方，避免污染房间元数据或覆盖现有选手
+	self := h.ensurePlayerLocked(m, p.SteamID)
+	if self == nil {
+		h.mu.Unlock()
+		return "", false
+	}
+
 	// 同步房间元数据（不覆盖已落定的结束态）
 	m.format = p.Format
 	m.ascent = p.Ascent
@@ -402,10 +420,10 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 	}
 
 	// 写入上报方自身权威数据
-	self := h.ensurePlayerLocked(m, p.SteamID)
 	self.authoritative = true
 	self.lastSelfAt = now
 	self.lastSeenAt = now
+	self.lastKnownOnline = true
 	if p.Name != "" {
 		self.fallbackName = p.Name
 	}
@@ -450,43 +468,51 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 	prevOppDeaths := 0
 	prevOppDown := false
 	if p.OppHint != nil && p.OppHint.SteamID != "" {
-		opp := h.ensurePlayerLocked(m, p.OppHint.SteamID)
-		opp.lastSeenAt = now
-		hintOpp = opp
-		if p.OppHint.Name != "" && opp.fallbackName == "" {
-			opp.fallbackName = p.OppHint.Name
-		}
-		if p.OppHint.Elo > 0 && opp.fallbackElo == 0 {
-			opp.fallbackElo = p.OppHint.Elo
-		}
-		oppFreshSelf := opp.authoritative && !opp.lastSelfAt.IsZero() && now.Sub(opp.lastSelfAt) < h.cfg.PlayerOnline
-		hintUsable = !oppFreshSelf
-		if !oppFreshSelf {
-			prevOppDeaths = opp.deaths
-			prevOppDown = opp.down
-			opp.progress = p.OppHint.Progress
-			if p.OppHint.Biome != "" {
-				opp.biome = p.OppHint.Biome
+		if opp := h.ensurePlayerLocked(m, p.OppHint.SteamID); opp != nil {
+			opp.lastSeenAt = now
+			if !opp.authoritative {
+				opp.lastKnownOnline = true
 			}
-			opp.nadir = opp.nadir || p.OppHint.Nadir
-			opp.down = p.OppHint.Down
-			if p.OppHint.Deaths > opp.deaths {
-				opp.deaths = p.OppHint.Deaths
+			hintOpp = opp
+			if p.OppHint.Name != "" && opp.fallbackName == "" {
+				opp.fallbackName = p.OppHint.Name
 			}
-			if p.OppHint.PeakMs > 0 && (opp.peakMs == 0 || p.OppHint.PeakMs < opp.peakMs) {
-				opp.peakMs = p.OppHint.PeakMs
+			if p.OppHint.Elo > 0 && opp.fallbackElo == 0 {
+				opp.fallbackElo = p.OppHint.Elo
 			}
-			if p.OppHint.Stamina > 0 || p.OppHint.Health > 0 {
-				opp.stamina = buildHintStamina(p.OppHint.Stamina, p.OppHint.Health)
+			oppFreshSelf := opp.authoritative && !opp.lastSelfAt.IsZero() && now.Sub(opp.lastSelfAt) < h.cfg.PlayerOnline
+			hintUsable = !oppFreshSelf
+			if !oppFreshSelf {
+				prevOppDeaths = opp.deaths
+				prevOppDown = opp.down
+				opp.progress = p.OppHint.Progress
+				if p.OppHint.Biome != "" {
+					opp.biome = p.OppHint.Biome
+				}
+				opp.nadir = opp.nadir || p.OppHint.Nadir
+				opp.down = p.OppHint.Down
+				if p.OppHint.Deaths > opp.deaths {
+					opp.deaths = p.OppHint.Deaths
+				}
+				if p.OppHint.PeakMs > 0 && (opp.peakMs == 0 || p.OppHint.PeakMs < opp.peakMs) {
+					opp.peakMs = p.OppHint.PeakMs
+				}
+				if p.OppHint.Stamina > 0 || p.OppHint.Health > 0 {
+					opp.stamina = buildHintStamina(p.OppHint.Stamina, p.OppHint.Health)
+				}
+				if len(p.OppHint.Splits) > 0 {
+					opp.splits = mergeSplits(opp.splits, p.OppHint.Splits)
+				}
+				updatePlayerAffStats(opp, nil, opp.stamina, prevOppDown, opp.down, opp.deaths)
 			}
-			if len(p.OppHint.Splits) > 0 {
-				opp.splits = mergeSplits(opp.splits, p.OppHint.Splits)
-			}
-			updatePlayerAffStats(opp, nil, opp.stamina, prevOppDown, opp.down, opp.deaths)
 		}
 	} else if p.OpponentSteamID != "" && p.OpponentSteamID != p.SteamID {
-		opp := h.ensurePlayerLocked(m, p.OpponentSteamID)
-		opp.lastSeenAt = now
+		if opp := h.ensurePlayerLocked(m, p.OpponentSteamID); opp != nil {
+			opp.lastSeenAt = now
+			if !opp.authoritative {
+				opp.lastKnownOnline = true
+			}
+		}
 	}
 
 	// 更新对局阶段（单调推进：loading -> countdown -> running -> finishing -> finished）
@@ -499,7 +525,8 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 	}
 	if m.state == "finished" && m.endedAt == 0 {
 		m.endedAt = now.UnixMilli()
-		if m.winnerID == "" {
+		// 作废对局（endReason == "void"）显式无胜者，绝不通过登顶时间反推胜者
+		if m.winnerID == "" && m.endReason != "void" {
 			m.winnerID = inferWinner(m.players)
 		}
 	}
@@ -547,13 +574,30 @@ func (h *Hub) ensurePlayerLocked(m *liveMatch, steamID string) *playerSlot {
 		return pl
 	}
 	if len(m.playerOrder) >= 2 {
-		// 1v1 严格上限 2 人；若已满则忽略第三方脏数据
-		return m.players[m.playerOrder[1]]
+		// 1v1 严格上限 2 人；未知第三方绝不复用已有选手槽位
+		return nil
 	}
 	pl := &playerSlot{steamID: steamID}
 	m.players[steamID] = pl
 	m.playerOrder = append(m.playerOrder, steamID)
 	return pl
+}
+
+func isPlayerOnline(slot *playerSlot, now time.Time, ttl time.Duration) bool {
+	if slot == nil {
+		return false
+	}
+	// 曾经权威上报过的槽位，离开清零 lastSelfAt 后直接判定离线，不回退到对手提示 lastSeenAt
+	if slot.authoritative {
+		if slot.lastSelfAt.IsZero() {
+			return false
+		}
+		return now.Sub(slot.lastSelfAt) <= ttl
+	}
+	if !slot.lastSeenAt.IsZero() {
+		return now.Sub(slot.lastSeenAt) <= ttl
+	}
+	return false
 }
 
 func (h *Hub) removeMatchLocked(m *liveMatch) {
@@ -566,10 +610,11 @@ func (h *Hub) removeMatchLocked(m *liveMatch) {
 }
 
 func (h *Hub) buildMatchViewLocked(m *liveMatch, now time.Time) MatchView {
-	// 清理已超时的观战者
-	for sid, ts := range m.spectators {
-		if now.Sub(ts) > h.cfg.SpectatorTTL {
-			delete(m.spectators, sid)
+	// Snapshot 在 RLock 下调用：只读统计未过期观战者，过期清理由 sweepExpiredLocked 在写锁下完成
+	activeSpectators := 0
+	for _, ts := range m.spectators {
+		if now.Sub(ts) <= h.cfg.SpectatorTTL {
+			activeSpectators++
 		}
 	}
 
@@ -609,12 +654,7 @@ func (h *Hub) buildMatchViewLocked(m *liveMatch, now time.Time) MatchView {
 			tier = ComputeTier(elo)
 		}
 
-		online := false
-		if slot.authoritative && !slot.lastSelfAt.IsZero() {
-			online = now.Sub(slot.lastSelfAt) <= h.cfg.PlayerOnline
-		} else if !slot.lastSeenAt.IsZero() {
-			online = now.Sub(slot.lastSeenAt) <= h.cfg.PlayerOnline
-		}
+		online := isPlayerOnline(slot, now, h.cfg.PlayerOnline)
 
 		players = append(players, PlayerView{
 			SteamID:       slot.steamID,
@@ -649,7 +689,7 @@ func (h *Hub) buildMatchViewLocked(m *liveMatch, now time.Time) MatchView {
 		EndedAt:    m.endedAt,
 		EndReason:  m.endReason,
 		WinnerID:   m.winnerID,
-		Spectators: len(m.spectators),
+		Spectators: activeSpectators,
 		UpdatedAt:  m.updatedAt.UnixMilli(),
 		Players:    players,
 	}
@@ -758,11 +798,31 @@ func (h *Hub) sweepExpiredLocked(now time.Time) bool {
 			if now.Sub(endTime) > h.cfg.FinishedLinger {
 				h.removeMatchLocked(m)
 				changed = true
+				continue
 			}
+		} else if now.Sub(m.updatedAt) > h.cfg.ActiveTTL {
+			h.removeMatchLocked(m)
+			changed = true
 			continue
 		}
-		if now.Sub(m.updatedAt) > h.cfg.ActiveTTL {
-			h.removeMatchLocked(m)
+
+		// 保留对局在写锁下清理过期观战者，并检测玩家在线状态超时；
+		// 仅触发 upsert 通知观众，绝不刷新 m.updatedAt 以免延长对局留存时间
+		presenceChanged := false
+		for sid, ts := range m.spectators {
+			if now.Sub(ts) > h.cfg.SpectatorTTL {
+				delete(m.spectators, sid)
+				presenceChanged = true
+			}
+		}
+		for _, pl := range m.players {
+			if pl.lastKnownOnline && !isPlayerOnline(pl, now, h.cfg.PlayerOnline) {
+				pl.lastKnownOnline = false
+				presenceChanged = true
+			}
+		}
+		if presenceChanged && m.published {
+			h.dirtyUpsert[m.id] = struct{}{}
 			changed = true
 		}
 	}
@@ -836,17 +896,14 @@ func (h *Hub) fanout(subs []*Subscriber, msg sseMessage) {
 		select {
 		case <-sub.done:
 			continue
+		default:
+		}
+		select {
+		case <-sub.done:
 		case sub.ch <- msg:
 		default:
-			// 慢客户端丢弃最老一帧再塞入最新帧，防止阻塞其它观众
-			select {
-			case <-sub.ch:
-			default:
-			}
-			select {
-			case sub.ch <- msg:
-			default:
-			}
+			// 队列已满说明下游过慢：结束该订阅让前端重连并拉取最新全量快照，避免静默丢失 remove/upsert
+			sub.closeDone()
 		}
 	}
 }

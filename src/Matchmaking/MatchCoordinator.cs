@@ -484,6 +484,7 @@ namespace PeakCSR
             if (BlockedByForeignScene()) return;
 
             StartNewSession(_preferredFormat, _preferredAscent, rated: false, strictRuleset: false);
+            _currentSession.IsPrivateLobby = true;
             Matchmaker.CreateNew1v1Lobby(_currentSession, isPublicLobby: false);
         }
 
@@ -510,6 +511,8 @@ namespace PeakCSR
 
             StartNewSession(_preferredFormat, _preferredAscent, _preferredIsRated, strictRuleset: false);
             MatchSession s = _currentSession;
+            // 邀请码直连默认保守视作邀请房; 进房后若 RaceInfo 明确标明公开则由 RegisterRoomEntry 校准
+            s.IsPrivateLobby = true;
             s.PendingPlaystyle = _preferredPlaystyle;
             s.StatusMessage = CsrLoc.T("status.joining_code", cleanCode);
             PcsrLog.LogInfo("[PeakCSR] 正在通过邀请码加入 1v1 房间: " + cleanCode);

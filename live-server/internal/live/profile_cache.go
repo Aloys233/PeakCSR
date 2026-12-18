@@ -170,7 +170,9 @@ func (c *ProfileCache) fetchAsync(steamID string) {
 	}
 
 	c.mu.Lock()
-	c.evictLocked()
+	if _, ok := c.entries[steamID]; !ok {
+		c.evictLocked()
+	}
 	c.entries[steamID] = prof
 	c.mu.Unlock()
 
@@ -181,11 +183,15 @@ func (c *ProfileCache) fetchAsync(steamID string) {
 
 func (c *ProfileCache) storeFailure(steamID string) {
 	c.mu.Lock()
-	c.evictLocked()
-	if existing, ok := c.entries[steamID]; ok && !existing.Failed {
-		// 保留旧有效值，仅延迟下次重试
-		existing.LoadedAt = time.Now().Add(-(c.ttl - c.failTTL))
+	if existing, ok := c.entries[steamID]; ok {
+		if !existing.Failed {
+			// 保留旧有效值，仅延迟下次重试
+			existing.LoadedAt = time.Now().Add(-(c.ttl - c.failTTL))
+		} else {
+			existing.LoadedAt = time.Now()
+		}
 	} else {
+		c.evictLocked()
 		c.entries[steamID] = &CachedProfile{
 			SteamID:  steamID,
 			LoadedAt: time.Now(),

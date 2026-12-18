@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -376,5 +377,158 @@ func TestLiveClimbCurveEndpointAndDecimation(t *testing.T) {
 	}
 	if out[0][0] != slot.curve[0].t || out[len(out)-1][0] != slot.curve[len(slot.curve)-1].t {
 		t.Fatalf("downsample did not preserve endpoints")
+	}
+}
+
+func TestReviewFixesSecurityAndConcurrency(t *testing.T) {
+	now := time.Unix(1_750_000_000, 0)
+
+	// 1. 极端未来时间戳（+300 年）不可因 Duration 溢出绕过校验
+	farFutureMs := now.AddDate(300, 0, 0).UnixMilli()
+	farPush := PushPayload{
+		SteamID:  "76561198000000011",
+		RoomCode: "FUTURE1",
+		Phase:    "running",
+		TS:       farFutureMs,
+		Sig:      ComputePushSignature("FUTURE1", "76561198000000011", "running", farFutureMs, DefaultSharedSalt),
+	}
+	if VerifyPushSignature(&farPush, DefaultSharedSalt, now, 5*time.Minute) {
+		t.Fatalf("expected extreme future timestamp to be rejected")
+	}
+
+	// 2. ExtractClientIP 忽略客户端可伪造的 CF-Connecting-IP / X-Real-IP，仅信 X-Forwarded-For
+	req := httptest.NewRequest(http.MethodPost, "/api/live/push", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("CF-Connecting-IP", "1.1.1.1")
+	req.Header.Set("X-Real-IP", "2.2.2.2")
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := ExtractClientIP(req, true); got != "203.0.113.9" {
+		t.Fatalf("expected X-Forwarded-For 203.0.113.9, got %q", got)
+	}
+
+	// 3. RateLimiter 满表时绝不驱逐未过期活跃桶
+	rl := NewRateLimiter(1, time.Minute, 2)
+	if !rl.Allow("a", now) || rl.Allow("a", now) {
+		t.Fatalf("expected key 'a' to hit limit=1")
+	}
+	if !rl.Allow("b", now) {
+		t.Fatalf("expected key 'b' admitted")
+	}
+	if rl.Allow("c", now) {
+		t.Fatalf("expected new key 'c' rejected when table full of active buckets")
+	}
+	if rl.Allow("a", now) {
+		t.Fatalf("expected active bucket 'a' to stay rate limited")
+	}
+
+	// 4. Hub 槽位保护、void 无胜者、leave 后不回退在线、并发 Snapshot 只读、presence 过期 upsert、慢订阅溢出关闭
+	curNow := now
+	cfg := DefaultHubConfig()
+	cfg.CoalesceWindow = 10 * time.Millisecond
+	hub := NewHub(cfg, nil)
+	defer hub.Close()
+	hub.nowFn = func() time.Time { return curNow }
+
+	sidA := "76561198000000101"
+	sidB := "76561198000000102"
+	sidC := "76561198000000103"
+
+	pA := makeSignedPush("ROOM88", sidA, sidB, "running", 0.4, curNow)
+	pB := makeSignedPush("ROOM88", sidB, sidA, "running", 0.5, curNow)
+	if _, ok := hub.IngestPush(&pA); !ok {
+		t.Fatalf("ingest A failed")
+	}
+	if _, ok := hub.IngestPush(&pB); !ok {
+		t.Fatalf("ingest B failed")
+	}
+
+	// 陌生第三方 C 上报必须被拒绝且不改写房间格式或 B 的进度
+	pC := makeSignedPush("ROOM88", sidC, sidA, "running", 0.99, curNow)
+	pC.Format = 1
+	if _, ok := hub.IngestPush(&pC); ok {
+		t.Fatalf("expected unknown third player C to be rejected")
+	}
+	snap := hub.Snapshot()
+	if len(snap.Matches) != 1 || snap.Matches[0].Format != 0 || snap.Matches[0].Players[1].Progress != 0.5 {
+		t.Fatalf("room or slot B was polluted by C: %+v", snap.Matches)
+	}
+
+	// 权威玩家 B 主动 leave 后，即使刚有 lastSeenAt 也必须立刻离线
+	leaveB := PushPayload{SteamID: sidB, RoomCode: "ROOM88", Phase: "leave", TS: curNow.UnixMilli()}
+	_ = ValidateAndSanitizePush(&leaveB)
+	hub.IngestPush(&leaveB)
+	snap = hub.Snapshot()
+	if snap.Matches[0].Players[1].Online {
+		t.Fatalf("expected authoritative player B to be offline after leave")
+	}
+
+	// 观战者过期时并发调用 Snapshot 不应触发 map 并发写 race
+	spec := PushPayload{SteamID: sidC, RoomCode: "ROOM88", Phase: "spectating", TS: curNow.UnixMilli()}
+	_ = ValidateAndSanitizePush(&spec)
+	hub.IngestPush(&spec)
+	curNow = now.Add(50 * time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s := hub.Snapshot()
+			if len(s.Matches) == 1 && s.Matches[0].Spectators != 0 {
+				t.Errorf("expected expired spectator excluded from view, got %d", s.Matches[0].Spectators)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// sweepExpiredLocked 应检测到观战者/在线超时并标 dirtyUpsert，但不延长 m.updatedAt
+	hub.mu.Lock()
+	m := hub.matches["ROOM88"]
+	beforeUpdated := m.updatedAt
+	changed := hub.sweepExpiredLocked(curNow)
+	_, isDirty := hub.dirtyUpsert[m.id]
+	afterUpdated := m.updatedAt
+	hub.mu.Unlock()
+	if !changed || !isDirty || !afterUpdated.Equal(beforeUpdated) {
+		t.Fatalf("expected sweep to emit dirty upsert without extending updatedAt (changed=%v dirty=%v)", changed, isDirty)
+	}
+
+	// void 终局即使某方曾有 peakMs 也必须保持 winnerID 为空
+	curNow = now.Add(55 * time.Second)
+	voidFinish := makeSignedPush("ROOM88", sidA, sidB, "finished", 1.0, curNow)
+	voidFinish.PeakMs = 20_000
+	voidFinish.EndReason = "void"
+	hub.IngestPush(&voidFinish)
+	snap = hub.Snapshot()
+	if snap.Matches[0].WinnerID != "" {
+		t.Fatalf("expected void match to stay winnerless, got %q", snap.Matches[0].WinnerID)
+	}
+
+	// 慢订阅者队列溢出时关闭 sub.Done() 触发重连，不 panic
+	sub, _, ok := hub.Subscribe("198.51.100.7")
+	if !ok {
+		t.Fatalf("subscribe failed")
+	}
+	for i := 0; i < 32; i++ {
+		hub.fanout([]*Subscriber{sub}, sseMessage{event: "upsert", data: []byte("{}")})
+	}
+	select {
+	case <-sub.Done():
+	default:
+		t.Fatalf("expected slow subscriber done channel to close on overflow")
+	}
+	hub.Unsubscribe(sub)
+
+	// 5. ProfileCache 满容时刷新失败应保留已有成功档案
+	pc := NewProfileCache("", 8*time.Minute, nil)
+	pc.maxEntries = 1
+	pc.entries[sidA] = &CachedProfile{
+		SteamID:  sidA,
+		Name:     "AuthoritativeName",
+		Elo:      1888,
+		LoadedAt: now.Add(-10 * time.Minute),
+	}
+	pc.storeFailure(sidA)
+	if got := pc.entries[sidA]; got == nil || got.Failed || got.Name != "AuthoritativeName" {
+		t.Fatalf("expected previous authoritative profile preserved on refresh failure, got %+v", got)
 	}
 }

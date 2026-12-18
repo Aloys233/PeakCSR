@@ -434,6 +434,10 @@
 .biome-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 1px solid color-mix(in srgb, var(--biome) 45%, transparent); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--biome) 10%, transparent); color: var(--biome); font-size: 12px; font-weight: 700; }
 .biome-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--biome); }
 
+@media (min-width: 1181px) and (max-width: 1480px) {
+  .matches-split-grid .mcard-lower-grid { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 1180px) {
   .matches-split-grid { grid-template-columns: 1fr; }
   .matches-split-grid .mcard-main { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) 176px; padding: 17px 18px; gap: 8px 14px; }
@@ -443,6 +447,7 @@
 }
 
 @media (max-width: 1000px) {
+  .matches-split-grid .mcard-lower-grid { grid-template-columns: 1fr; }
   .hero-copy { width: 76%; }
   .home-grid { grid-template-columns: 1fr; }
   .summit-panel { position: static; }
@@ -524,6 +529,10 @@
   .matches-kpi:nth-child(n+3) { border-top: 1px dashed var(--rule); }
   .matches-kpi > strong { font-size: 26px; }
   .matches-controls { padding: 14px; }
+  .matches-split-grid .mcard-main { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); padding: 14px 13px; gap: 10px 8px; }
+  .matches-split-grid .mcard-name { font-size: 16.5px; }
+  .matches-split-grid .mcard-outcome { padding-left: 0; gap: 8px; }
+  .matches-split-grid .mcard-clock { font-size: 25px; }
   .profile-band { padding-inline: 18px; }
   .profile-rank { font-size: 10px; }
   .profile-band-code { display: none; }

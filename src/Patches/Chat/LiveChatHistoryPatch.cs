@@ -493,7 +493,7 @@ namespace PeakCSR
             // 2. 键盘翻页: 中文 IME 选词组合期间避让方向键/翻页键, 只保留滚轮
             if (!IsImeComposing(inst))
             {
-                int pageStep = Mathf.Max(4, state.LastVisibleCount - 1);
+                int pageStep = Mathf.Max(1, state.LastVisibleCount - 1);
 
                 if (ConsumeRepeatableKey(state, KeyCode.PageUp)) delta += pageStep;
                 else if (ConsumeRepeatableKey(state, KeyCode.PageDown)) delta -= pageStep;

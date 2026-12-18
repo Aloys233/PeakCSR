@@ -283,7 +283,8 @@ async function tryWriteAudit(env, action, payloadObj, note, now) {
   }
 }
 
-// 后到上报者的分段补写 (支持本人实报覆盖对手观测兜底, 也允许用对手观测兜底填补空缺)
+// 后到上报者的分段补写 (支持本人实报覆盖对手观测兜底, 也允许用对手观测兜底填补空缺;
+// 使用 version 乐观锁重试, 避免双方并发补写时后写覆盖前写)
 async function mergeLateSplits(env, key, settledRow, reporterId, mySplitsJson, myObservedOppSplitsJson, now) {
   if (
     (!mySplitsJson || String(mySplitsJson).length <= 2) &&
@@ -299,36 +300,61 @@ async function mergeLateSplits(env, key, settledRow, reporterId, mySplitsJson, m
   const incomingWinner = iAmWinner ? mySplitsJson : myObservedOppSplitsJson;
   const incomingLoser = iAmLoser ? mySplitsJson : myObservedOppSplitsJson;
   try {
-    const existing = await env.DB.prepare("SELECT winner_splits, loser_splits FROM match_splits WHERE match_key = ?")
-      .bind(key)
-      .first();
-    const curWinner = existing ? String(existing.winner_splits || "") : "";
-    const curLoser = existing ? String(existing.loser_splits || "") : "";
-    const nextWinner = pickBetterSplits(curWinner, incomingWinner) || "[]";
-    const nextLoser = pickBetterSplits(curLoser, incomingLoser) || "[]";
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const existing = await env.DB.prepare(
+        "SELECT winner_splits, loser_splits, version FROM match_splits WHERE match_key = ?",
+      )
+        .bind(key)
+        .first();
 
-    if (existing && nextWinner === (curWinner || "[]") && nextLoser === (curLoser || "[]")) {
-      return;
+      if (!existing) {
+        const initWinner = pickBetterSplits("", incomingWinner) || "[]";
+        const initLoser = pickBetterSplits("", incomingLoser) || "[]";
+        const ins = await env.DB.prepare(
+          `INSERT OR IGNORE INTO match_splits (match_key, winner_splits, loser_splits, version, updated_at)
+           VALUES (?, ?, ?, 1, ?)`,
+        )
+          .bind(key, initWinner, initLoser, now)
+          .run();
+        if (ins && ins.meta && ins.meta.changes > 0) {
+          return;
+        }
+        // 并发请求抢先插入: 下一轮读取最新行再合并
+        continue;
+      }
+
+      const curWinner = String(existing.winner_splits || "");
+      const curLoser = String(existing.loser_splits || "");
+      const curVersion = Number(existing.version || 0);
+      const nextWinner = pickBetterSplits(curWinner, incomingWinner) || "[]";
+      const nextLoser = pickBetterSplits(curLoser, incomingLoser) || "[]";
+
+      if (nextWinner === (curWinner || "[]") && nextLoser === (curLoser || "[]")) {
+        return;
+      }
+
+      const upd = await env.DB.prepare(
+        `UPDATE match_splits
+            SET winner_splits = ?,
+                loser_splits = ?,
+                version = version + 1,
+                updated_at = ?
+          WHERE match_key = ? AND version = ?`,
+      )
+        .bind(nextWinner, nextLoser, now, key, curVersion)
+        .run();
+      if (upd && upd.meta && upd.meta.changes > 0) {
+        return;
+      }
+      // 并发请求已推进 version: 重新读取最新行合并
     }
-
-    await env.DB.prepare(
-      `INSERT INTO match_splits (match_key, winner_splits, loser_splits, version, updated_at)
-       VALUES (?, ?, ?, 1, ?)
-       ON CONFLICT(match_key) DO UPDATE SET
-         winner_splits = excluded.winner_splits,
-         loser_splits = excluded.loser_splits,
-         version = match_splits.version + 1,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(key, nextWinner, nextLoser, now)
-      .run();
   } catch (e) {
     // 补写分段失败不影响结算应答
     console.warn(`[report] 补写后到者分段失败 key=${key}: ${e && e.message ? e.message : e}`);
   }
 }
 
-// 攀爬曲线落库: 与分段同口径, "更完整的覆盖更短的", 写入失败绝不影响结算
+// 攀爬曲线落库: 与分段同口径, "更完整的覆盖更短的", 带条件乐观锁重试防止并发覆写, 写入失败绝不影响结算
 async function upsertMatchCurves(
   env,
   key,
@@ -351,48 +377,93 @@ async function upsertMatchCurves(
     return;
   }
   try {
-    const existing = await env.DB.prepare(
-      "SELECT winner_curve, loser_curve, winner_events, loser_events, winner_aff_stats, loser_aff_stats FROM match_curves WHERE match_key = ?",
-    )
-      .bind(key)
-      .first();
-    const curWinner = existing ? String(existing.winner_curve || "") : "";
-    const curLoser = existing ? String(existing.loser_curve || "") : "";
-    const curWEv = existing ? String(existing.winner_events || "") : "";
-    const curLEv = existing ? String(existing.loser_events || "") : "";
-    const curWAff = existing ? String(existing.winner_aff_stats || "") : "";
-    const curLAff = existing ? String(existing.loser_aff_stats || "") : "";
-    const nextWinner = pickBetterCurve(curWinner, incomingWinnerJson);
-    const nextLoser = pickBetterCurve(curLoser, incomingLoserJson);
-    const nextWEv = pickBetterCurveEvents(curWEv, incomingWinnerEventsJson);
-    const nextLEv = pickBetterCurveEvents(curLEv, incomingLoserEventsJson);
-    const nextWAff = pickBetterAffStats(curWAff, incomingWinnerAffJson);
-    const nextLAff = pickBetterAffStats(curLAff, incomingLoserAffJson);
-    if (
-      existing &&
-      nextWinner === curWinner &&
-      nextLoser === curLoser &&
-      nextWEv === curWEv &&
-      nextLEv === curLEv &&
-      nextWAff === curWAff &&
-      nextLAff === curLAff
-    ) {
-      return;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const existing = await env.DB.prepare(
+        "SELECT winner_curve, loser_curve, winner_events, loser_events, winner_aff_stats, loser_aff_stats FROM match_curves WHERE match_key = ?",
+      )
+        .bind(key)
+        .first();
+
+      if (!existing) {
+        const initWinner = pickBetterCurve("", incomingWinnerJson);
+        const initLoser = pickBetterCurve("", incomingLoserJson);
+        const initWEv = pickBetterCurveEvents("", incomingWinnerEventsJson);
+        const initLEv = pickBetterCurveEvents("", incomingLoserEventsJson);
+        const initWAff = pickBetterAffStats("", incomingWinnerAffJson);
+        const initLAff = pickBetterAffStats("", incomingLoserAffJson);
+        const ins = await env.DB.prepare(
+          `INSERT OR IGNORE INTO match_curves (match_key, winner_curve, loser_curve, winner_events, loser_events, winner_aff_stats, loser_aff_stats, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+          .bind(key, initWinner, initLoser, initWEv, initLEv, initWAff, initLAff, now)
+          .run();
+        if (ins && ins.meta && ins.meta.changes > 0) {
+          return;
+        }
+        continue;
+      }
+
+      const curWinner = String(existing.winner_curve || "");
+      const curLoser = String(existing.loser_curve || "");
+      const curWEv = String(existing.winner_events || "");
+      const curLEv = String(existing.loser_events || "");
+      const curWAff = String(existing.winner_aff_stats || "");
+      const curLAff = String(existing.loser_aff_stats || "");
+      const nextWinner = pickBetterCurve(curWinner, incomingWinnerJson);
+      const nextLoser = pickBetterCurve(curLoser, incomingLoserJson);
+      const nextWEv = pickBetterCurveEvents(curWEv, incomingWinnerEventsJson);
+      const nextLEv = pickBetterCurveEvents(curLEv, incomingLoserEventsJson);
+      const nextWAff = pickBetterAffStats(curWAff, incomingWinnerAffJson);
+      const nextLAff = pickBetterAffStats(curLAff, incomingLoserAffJson);
+      if (
+        nextWinner === curWinner &&
+        nextLoser === curLoser &&
+        nextWEv === curWEv &&
+        nextLEv === curLEv &&
+        nextWAff === curWAff &&
+        nextLAff === curLAff
+      ) {
+        return;
+      }
+
+      const upd = await env.DB.prepare(
+        `UPDATE match_curves
+            SET winner_curve = ?,
+                loser_curve = ?,
+                winner_events = ?,
+                loser_events = ?,
+                winner_aff_stats = ?,
+                loser_aff_stats = ?,
+                updated_at = ?
+          WHERE match_key = ?
+            AND COALESCE(winner_curve, '') = ?
+            AND COALESCE(loser_curve, '') = ?
+            AND COALESCE(winner_events, '') = ?
+            AND COALESCE(loser_events, '') = ?
+            AND COALESCE(winner_aff_stats, '') = ?
+            AND COALESCE(loser_aff_stats, '') = ?`,
+      )
+        .bind(
+          nextWinner,
+          nextLoser,
+          nextWEv,
+          nextLEv,
+          nextWAff,
+          nextLAff,
+          now,
+          key,
+          curWinner,
+          curLoser,
+          curWEv,
+          curLEv,
+          curWAff,
+          curLAff,
+        )
+        .run();
+      if (upd && upd.meta && upd.meta.changes > 0) {
+        return;
+      }
     }
-    await env.DB.prepare(
-      `INSERT INTO match_curves (match_key, winner_curve, loser_curve, winner_events, loser_events, winner_aff_stats, loser_aff_stats, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(match_key) DO UPDATE SET
-         winner_curve = excluded.winner_curve,
-         loser_curve = excluded.loser_curve,
-         winner_events = excluded.winner_events,
-         loser_events = excluded.loser_events,
-         winner_aff_stats = excluded.winner_aff_stats,
-         loser_aff_stats = excluded.loser_aff_stats,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(key, nextWinner, nextLoser, nextWEv, nextLEv, nextWAff, nextLAff, now)
-      .run();
   } catch (e) {
     console.warn(`[report] 攀爬曲线落库失败 key=${key}: ${e && e.message ? e.message : e}`);
   }
@@ -439,6 +510,7 @@ async function mergeLateCurves(
 }
 
 // 后到上报者的赛局元数据补写 (宝石类型 / 群系代码 / 锚点链权重 / 败方精确结束原因)
+// 按列原子基于数据库当前值条件合并, 防止并发迟到请求用陈旧 settledRow 快照覆盖彼此刚写入的字段
 async function mergeLateMatchMeta(
   env,
   key,
@@ -453,43 +525,61 @@ async function mergeLateMatchMeta(
   const isParticipant = settledRow.winner_steam_id === reporterId || settledRow.loser_steam_id === reporterId;
   if (!isParticipant) return;
 
-  const curSeedType =
-    settledRow.seed_type === undefined || settledRow.seed_type === null ? -1 : Number(settledRow.seed_type);
-  const curBiome = String(settledRow.biome_code || "");
-  const curReason = String(settledRow.end_reason || "");
-  const curWeights = String(settledRow.segment_weights || "");
-
-  const nextSeedType = curSeedType >= 0 ? curSeedType : seedType >= 0 ? seedType : -1;
-  const nextBiome = curBiome || biomeCode || "";
-  const nextWeights = curWeights || segmentWeightsJson || "";
+  const incomingSeedType = seedType >= 0 ? seedType : -1;
+  const incomingBiome = biomeCode || "";
+  const incomingWeights = segmentWeightsJson || "";
+  const incomingReason = endReason || "";
   const iAmLoser = settledRow.loser_steam_id === reporterId;
   const winnerFinished = Number(settledRow.winner_progress) >= 0.999 && Number(settledRow.duration_ms) > 0;
-  let nextReason = curReason;
-  if (winnerFinished) {
-    nextReason = "summit";
-  } else if (iAmLoser && endReason && endReason !== "summit") {
-    // 败方本人后到上报: 用败方确切原因补全或升级
-    nextReason = endReason;
-  } else if (!curReason && endReason) {
-    nextReason = endReason;
-  }
 
-  if (
-    nextSeedType === curSeedType &&
-    nextBiome === curBiome &&
-    nextReason === curReason &&
-    nextWeights === curWeights
-  ) {
+  // 若本次上报不含任何可补写信息且非登顶原因校准, 直接跳过数据库写入
+  if (incomingSeedType < 0 && !incomingBiome && !incomingWeights && !incomingReason && !winnerFinished) {
     return;
   }
+
+  const loserOverrideReason = !winnerFinished && iAmLoser && incomingReason && incomingReason !== "summit" ? 1 : 0;
+  const targetReason = winnerFinished ? "summit" : incomingReason;
 
   try {
     await env.DB.prepare(
       `UPDATE settled_matches
-          SET seed_type = ?, biome_code = ?, end_reason = ?, segment_weights = ?
-        WHERE match_key = ?`,
+          SET seed_type = CASE
+                WHEN seed_type >= 0 THEN seed_type
+                WHEN ? >= 0 THEN ?
+                ELSE seed_type
+              END,
+              biome_code = CASE
+                WHEN COALESCE(biome_code, '') != '' THEN biome_code
+                WHEN ? != '' THEN ?
+                ELSE biome_code
+              END,
+              segment_weights = CASE
+                WHEN COALESCE(segment_weights, '') != '' THEN segment_weights
+                WHEN ? != '' THEN ?
+                ELSE segment_weights
+              END,
+              end_reason = CASE
+                WHEN ? = 1 THEN 'summit'
+                WHEN ? = 1 AND COALESCE(end_reason, '') != 'summit' THEN ?
+                WHEN COALESCE(end_reason, '') = '' AND ? != '' THEN ?
+                ELSE end_reason
+              END
+        WHERE match_key = ? AND is_void = 0`,
     )
-      .bind(nextSeedType, nextBiome, nextReason, nextWeights, key)
+      .bind(
+        incomingSeedType,
+        incomingSeedType,
+        incomingBiome,
+        incomingBiome,
+        incomingWeights,
+        incomingWeights,
+        winnerFinished ? 1 : 0,
+        loserOverrideReason,
+        targetReason,
+        targetReason,
+        targetReason,
+        key,
+      )
       .run();
   } catch (e) {
     console.warn(`[report] 补写后到者赛局元数据失败 key=${key}: ${e && e.message ? e.message : e}`);

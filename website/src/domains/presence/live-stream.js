@@ -311,7 +311,7 @@ export function createLiveMatchStream({ onStateChange } = {}) {
   const connect = () => {
     if (destroyed) return;
     if (typeof EventSource === "undefined") {
-      status = "offline";
+      status = "unsupported";
       pauseReason = "当前浏览器不支持实时流 (SSE)";
       emit();
       return;
@@ -463,8 +463,21 @@ export function createLiveMatchStream({ onStateChange } = {}) {
   window.addEventListener("keydown", onUserActivity, { passive: true });
   window.addEventListener("scroll", onUserActivity, { passive: true });
 
-  resetIdleTimer();
-  connect();
+  // 延迟到微任务启动，确保调用方已完成 liveStream 赋值后再触发首次状态回调，
+  // 同时若启动时页面已处于后台，直接走后台暂停策略待切回前台再连接
+  queueMicrotask(() => {
+    if (destroyed) return;
+    if (typeof EventSource === "undefined") {
+      connect();
+      return;
+    }
+    if (document.hidden) {
+      pause("标签页已切到后台，回到页面后自动恢复");
+      return;
+    }
+    resetIdleTimer();
+    connect();
+  });
 
   return {
     resume,

@@ -5,7 +5,7 @@ import {
   pbMap, playstyleInfo, resolveEndReason, tierInfo, TRACKABLE_BIOMES
 } from "../../core/game.js";
 import { gradePill } from "../../core/grade.js";
-import { renderClockHtml, renderEloChangeHtml } from "../match/view.js";
+import { renderClockHtml, renderEloChangeHtml, renderMatchTimeHtml } from "../match/view.js";
 
 export function profileHero(player, rank) {
   const state = streak(player.streak);
@@ -251,7 +251,10 @@ export function historyCard(entry, selfName = "我方") {
         <div class="mcard-elo mono">${oppDeltaHtml}</div>
       </div>
       <div class="mcard-outcome">
-        ${outcomeHtml}
+        <div class="mcard-outcome-body">
+          ${outcomeHtml}
+          ${renderMatchTimeHtml(entry.settledAt)}
+        </div>
         <span class="mcard-chevron" aria-hidden="true">${icon("chevron")}</span>
       </div>
     </div>

@@ -251,7 +251,7 @@ function renderInfoColumn(meta, detail) {
   return `<section class="mcard-info-col" aria-label="比赛信息">
     <div class="mcard-section-head">
       <span class="mcard-section-title">比赛信息</span>
-      ${meta.settledAt ? `<span class="mcard-settled-at mono" data-tip="${esc(dateTime(meta.settledAt))}">${esc(timeAgo(meta.settledAt))}</span>` : ""}
+      ${meta.settledAt ? `<span class="mcard-settled-at mono" data-tip="${esc(timeAgo(meta.settledAt))}">${esc(dateTime(meta.settledAt))}</span>` : ""}
     </div>
 
     <div class="info-cap-stack">

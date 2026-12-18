@@ -1,6 +1,14 @@
-import { clockParts, delta, integer } from "../../core/format.js";
+import { clockParts, dateTime, delta, integer, timeAgo } from "../../core/format.js";
 import { esc, icon } from "../../core/dom.js";
 import { formatInfo, resolveEndReason } from "../../core/game.js";
+
+export function renderMatchTimeHtml(settledAt) {
+  const ts = Number(settledAt);
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const full = dateTime(ts);
+  const rel = timeAgo(ts);
+  return `<time class="mcard-time mono" datetime="${esc(new Date(ts).toISOString())}" data-tip="对局时间 · ${esc(full)}">${esc(rel)}</time>`;
+}
 
 export function renderClockHtml(milliseconds) {
   const parts = clockParts(milliseconds);
@@ -97,7 +105,10 @@ export function matchCard(match, { highlighted = false } = {}) {
         <div class="mcard-elo mono">${lEloHtml}</div>
       </div>
       <div class="mcard-outcome">
-        ${outcomeHtml}
+        <div class="mcard-outcome-body">
+          ${outcomeHtml}
+          ${renderMatchTimeHtml(match.settledAt)}
+        </div>
         <span class="mcard-chevron" aria-hidden="true">${icon("chevron")}</span>
       </div>
     </div>

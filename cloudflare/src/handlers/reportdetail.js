@@ -27,7 +27,21 @@ export async function handleReportDetail(url, env) {
     .bind(matchKey)
     .first();
 
-  if (!row) return jsonResp({ ok: true, found: false, splits: [], myCurve: [], oppCurve: [], myEvents: [], oppEvents: [], myAffStats: null, oppAffStats: null }, 200);
+  if (!row)
+    return jsonResp(
+      {
+        ok: true,
+        found: false,
+        splits: [],
+        myCurve: [],
+        oppCurve: [],
+        myEvents: [],
+        oppEvents: [],
+        myAffStats: null,
+        oppAffStats: null,
+      },
+      200,
+    );
 
   // 请求方必须是这一局的参与者
   if (row.winner_steam_id !== steamId && row.loser_steam_id !== steamId) {

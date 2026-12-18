@@ -215,7 +215,21 @@ export function pickBetterCurveEvents(existingRaw, incomingRaw) {
 // ===== 本局累计异常状态与昏迷/死亡统计 =====
 // 格式: { downs, deaths, aff: { pet: 375, drw: 224, ... } }
 const VALID_AFF_KEYS = new Set([
-  "inj", "hun", "cld", "poi", "crab", "cur", "drw", "wt", "hot", "thn", "spr", "web", "arr", "pet", "fly",
+  "inj",
+  "hun",
+  "cld",
+  "poi",
+  "crab",
+  "cur",
+  "drw",
+  "wt",
+  "hot",
+  "thn",
+  "spr",
+  "web",
+  "arr",
+  "pet",
+  "fly",
 ]);
 
 export function parseAffStats(raw) {
@@ -238,7 +252,9 @@ export function sanitizeAffStatsJson(raw, { fromPeer = false } = {}) {
   let affKeys = 0;
   if (input.aff && typeof input.aff === "object" && !Array.isArray(input.aff)) {
     for (const [k, v] of Object.entries(input.aff)) {
-      const key = String(k || "").trim().toLowerCase();
+      const key = String(k || "")
+        .trim()
+        .toLowerCase();
       if (!VALID_AFF_KEYS.has(key)) continue;
       const num = Math.max(0, Math.min(99999, Math.round(Number(v) || 0)));
       if (num > 0) {

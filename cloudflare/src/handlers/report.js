@@ -585,7 +585,19 @@ export async function handleMatchReport(body, env) {
 
   if (existingSettled) {
     await mergeLateSplits(env, key, existingSettled, reporterId, mySplitsJson, myObservedOppSplitsJson, now0());
-    await mergeLateCurves(env, key, existingSettled, reporterId, myCurveJson, myObservedOppCurveJson, now0(), myEventsJson, myObservedOppEventsJson, myAffStatsJson, myObservedOppAffStatsJson);
+    await mergeLateCurves(
+      env,
+      key,
+      existingSettled,
+      reporterId,
+      myCurveJson,
+      myObservedOppCurveJson,
+      now0(),
+      myEventsJson,
+      myObservedOppEventsJson,
+      myAffStatsJson,
+      myObservedOppAffStatsJson,
+    );
     await mergeLateMatchMeta(env, key, existingSettled, reporterId, seedType, biomeCode, endReason, segmentWeightsJson);
 
     // 迟到的漏洞证据: 本局已按正常胜负结算, 无法再自动作废
@@ -1395,7 +1407,19 @@ export async function handleMatchReport(body, env) {
     const settled = await env.DB.prepare("SELECT * FROM settled_matches WHERE match_key = ?").bind(key).first();
     if (!settled) throw err;
     await mergeLateSplits(env, key, settled, reporterId, mySplitsJson, myObservedOppSplitsJson, now0());
-    await mergeLateCurves(env, key, settled, reporterId, myCurveJson, myObservedOppCurveJson, now0(), myEventsJson, myObservedOppEventsJson, myAffStatsJson, myObservedOppAffStatsJson);
+    await mergeLateCurves(
+      env,
+      key,
+      settled,
+      reporterId,
+      myCurveJson,
+      myObservedOppCurveJson,
+      now0(),
+      myEventsJson,
+      myObservedOppEventsJson,
+      myAffStatsJson,
+      myObservedOppAffStatsJson,
+    );
     await mergeLateMatchMeta(env, key, settled, reporterId, seedType, biomeCode, endReason, segmentWeightsJson);
     const claimsOpposite = !settled.is_void && !!winnerId && winnerId !== settled.winner_steam_id;
     if (claimsOpposite) {
@@ -1436,7 +1460,17 @@ export async function handleMatchReport(body, env) {
   }
 
   // 结算已落库后再写曲线: 曲线只是展示数据, 失败不回滚结算
-  await upsertMatchCurves(env, key, winnerCurveJson, loserCurveJson, now, winnerEventsJson, loserEventsJson, winnerAffJson, loserAffJson);
+  await upsertMatchCurves(
+    env,
+    key,
+    winnerCurveJson,
+    loserCurveJson,
+    now,
+    winnerEventsJson,
+    loserEventsJson,
+    winnerAffJson,
+    loserAffJson,
+  );
 
   const myNewElo = reporterId === verifiedWinnerId ? settlement.winnerElo : settlement.loserElo;
   const myDelta = reporterId === verifiedWinnerId ? settlement.winnerDelta : settlement.loserDelta;

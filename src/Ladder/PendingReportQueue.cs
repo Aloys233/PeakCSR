@@ -27,6 +27,9 @@ namespace PeakCSR
             public int Route;
             // 本局宝石类型 (0 黄 / 1 蓝 / 2 红 / 3 绿, -1 未知)
             public int SeedType = -1;
+            public string BiomeCode = "";
+            public string EndReason = "";
+            public int[] SegmentWeights;
             public long DurationMs;
             public float MyProgress;
             public float OppProgress;
@@ -35,6 +38,9 @@ namespace PeakCSR
             public bool OppEnteredNadir;
             public bool IsVoid;
             public string VoidReason;
+            // 随战报保存的分段快照: 补传时一并重投, 避免走离线队列后丢失赛段
+            public List<CloudSplitDto> MySplits;
+            public List<CloudSplitDto> OppSplits;
             public int Attempts;
             public float NextAttemptAt;
             // 首次登记时刻: 判定 pending 是否已长期卡死
@@ -120,6 +126,9 @@ namespace PeakCSR
                     Playstyle = Playstyles.FromInt(r.Playstyle),
                     Route = r.Route,
                     SeedType = r.SeedType,
+                    BiomeCode = r.BiomeCode ?? "",
+                    EndReason = r.EndReason ?? "",
+                    SegmentWeights = r.SegmentWeights,
                     DurationMs = r.DurationMs,
                     MyProgress = r.MyProgress,
                     OppProgress = r.OppProgress,
@@ -127,6 +136,8 @@ namespace PeakCSR
                     OppEnteredNadir = r.OppEnteredNadir,
                     IsVoid = r.IsVoid,
                     VoidReason = r.VoidReason ?? "",
+                    MySplits = r.MySplits,
+                    OppSplits = r.OppSplits,
                     // 跨进程恢复的条目重置尝试计数
                     Attempts = 0,
                     // 沿用磁盘里的首次登记时间: 重启不应该把已经等了很久的局"洗白"
@@ -163,6 +174,9 @@ namespace PeakCSR
                     Playstyle = (int)e.Playstyle,
                     Route = e.Route,
                     SeedType = e.SeedType,
+                    BiomeCode = e.BiomeCode ?? "",
+                    EndReason = e.EndReason ?? "",
+                    SegmentWeights = e.SegmentWeights,
                     DurationMs = e.DurationMs,
                     MyProgress = e.MyProgress,
                     OppProgress = e.OppProgress,
@@ -170,6 +184,8 @@ namespace PeakCSR
                     OppEnteredNadir = e.OppEnteredNadir,
                     IsVoid = e.IsVoid,
                     VoidReason = e.VoidReason,
+                    MySplits = e.MySplits,
+                    OppSplits = e.OppSplits,
                     Attempts = e.Attempts
                 });
             }
@@ -189,8 +205,22 @@ namespace PeakCSR
                 if (e.InviteCode == request.InviteCode && e.Seed == request.Seed)
                 {
                     e.NextAttemptAt = Time.realtimeSinceStartup + PendingRetryDelay(e.Attempts);
-                    // 首次登记可能没赶上摘要, 后续重试才拿到: 有值就补上
+                    // 首次登记可能没赶上摘要或分段, 后续重试才拿到: 有值就补上
                     if (request.Integrity != null && request.Integrity.Present) e.Integrity = request.Integrity;
+                    if (request.MySplits != null && (e.MySplits == null || request.MySplits.Count > e.MySplits.Count))
+                    {
+                        e.MySplits = request.MySplits;
+                    }
+                    if (request.OppSplits != null && (e.OppSplits == null || request.OppSplits.Count > e.OppSplits.Count))
+                    {
+                        e.OppSplits = request.OppSplits;
+                    }
+                    if (!string.IsNullOrEmpty(request.BiomeCode) && string.IsNullOrEmpty(e.BiomeCode)) e.BiomeCode = request.BiomeCode;
+                    if (!string.IsNullOrEmpty(request.EndReason) && string.IsNullOrEmpty(e.EndReason)) e.EndReason = request.EndReason;
+                    if (request.SegmentWeights != null && request.SegmentWeights.Length > 0 && (e.SegmentWeights == null || e.SegmentWeights.Length == 0))
+                    {
+                        e.SegmentWeights = request.SegmentWeights;
+                    }
                     SavePendingReports();
                     return;
                 }
@@ -209,6 +239,9 @@ namespace PeakCSR
                 Playstyle = Playstyles.Clamp(request.Playstyle),
                 Route = request.Route,
                 SeedType = request.SeedType,
+                BiomeCode = request.BiomeCode ?? "",
+                EndReason = request.EndReason ?? "",
+                SegmentWeights = request.SegmentWeights,
                 DurationMs = request.DurationMs,
                 MyProgress = request.MyProgress01,
                 OppProgress = request.OppProgress01,
@@ -216,6 +249,8 @@ namespace PeakCSR
                 OppEnteredNadir = request.OppEnteredNadir,
                 IsVoid = request.IsVoid,
                 VoidReason = request.VoidReason ?? "",
+                MySplits = request.MySplits,
+                OppSplits = request.OppSplits,
                 Integrity = request.Integrity,
                 Attempts = 0,
                 FirstSeenUnixSec = NowUnixSec(),
@@ -314,8 +349,13 @@ namespace PeakCSR
                         VoidReason = e.VoidReason,
                         Playstyle = e.Playstyle,
                         SeedType = e.SeedType,
+                        BiomeCode = e.BiomeCode ?? "",
+                        EndReason = e.EndReason ?? "",
+                        SegmentWeights = e.SegmentWeights,
                         SelfEnteredNadir = e.SelfEnteredNadir,
                         OppEnteredNadir = e.OppEnteredNadir,
+                        MySplits = e.MySplits,
+                        OppSplits = e.OppSplits,
                         Integrity = e.Integrity
                     }, r => { delivered = r; }, false);
 

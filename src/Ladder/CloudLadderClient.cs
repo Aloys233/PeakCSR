@@ -899,9 +899,13 @@ namespace PeakCSR
             string voidReason = request.VoidReason;
             PcsrPlaystyle playstyle = request.Playstyle;
             int seedType = request.SeedType;
+            string biomeCode = request.BiomeCode ?? "";
+            string endReason = request.EndReason ?? "";
+            int[] segmentWeights = request.SegmentWeights;
             bool selfEnteredNadir = request.SelfEnteredNadir;
             bool oppEnteredNadir = request.OppEnteredNadir;
             List<CloudSplitDto> mySplits = request.MySplits;
+            List<CloudSplitDto> oppSplits = request.OppSplits;
             MatchIntegritySummary integrity = request.Integrity;
 
             string mySteamId = SteamIdentity.GetSteamId64();
@@ -950,9 +954,25 @@ namespace PeakCSR
                 ["signature"] = sig
             };
 
+            // 群系路线代码 / 精确结束原因 / 真实锚点链段权值 (不参与签名, 仅用于战报与进度条展示)
+            if (!string.IsNullOrEmpty(biomeCode)) payload["biomeCode"] = biomeCode;
+            if (!string.IsNullOrEmpty(endReason)) payload["endReason"] = endReason;
+            if (segmentWeights != null && segmentWeights.Length > 0)
+            {
+                JArray wArr = new JArray();
+                for (int i = 0; i < segmentWeights.Length && i < 8; i++)
+                {
+                    if (segmentWeights[i] > 0) wArr.Add(segmentWeights[i]);
+                }
+                if (wArr.Count > 0) payload["segmentWeights"] = wArr;
+            }
+
             // 分段不参与签名: 伪造分段没有收益 (不影响 ELO), 服务端会做长度与类型钳制
             JArray splitsArr = BuildSplitsArray(mySplits);
             if (splitsArr != null) payload["mySplits"] = splitsArr;
+            // 对手观测分段作为兜底一并上报, 服务端优先采纳对手本人实报
+            JArray oppSplitsArr = BuildSplitsArray(oppSplits);
+            if (oppSplitsArr != null) payload["oppSplits"] = oppSplitsArr;
 
             // 完整性摘要 (可选): 云端只做标记, 不据此改分
             JObject integrityJson = BuildIntegrityJson(integrity);

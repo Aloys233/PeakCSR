@@ -702,7 +702,7 @@ namespace PeakCSR
             PcsrLog.LogInfo("[PeakCSR] 本机主动退出对局 (ESC 返回主菜单)，已向对手广播 LEAVE 宣告: " + (sent ? "成功" : "未送达"));
 
             // 关键: 本地必须按"判负"结算, 绝不能走随后 OnLeftMatchScene 的作废路径
-            if (Settlement.ConcludeLocalLoss(s, CsrLoc.T("status.loss.quit")))
+            if (Settlement.ConcludeLocalLoss(s, CsrLoc.T("status.loss.quit"), "loser_left"))
             {
                 PcsrLog.LogInfo("[PeakCSR] 主动退出已按判负结算。");
             }
@@ -769,7 +769,7 @@ namespace PeakCSR
             }
 
             Gateway.PushSystemChat(CsrLoc.T("chat.forfeit.self"));
-            Settlement.ConcludeMatch(s, false, CsrLoc.T("status.loss.forfeit"));
+            Settlement.ConcludeMatch(s, false, CsrLoc.T("status.loss.forfeit"), "loser_forfeit");
         }
 
         public void LeaveMatch()

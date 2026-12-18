@@ -1163,25 +1163,25 @@ namespace PeakCSR
                 bagArr = null;
                 try
                 {
-                    // 检查是否背着背包 (hasBackpack / !IsEmpty() / prefab != null)
+                    // 检查是否背着背包: 优先采信权威状态 (hasBackpack / IsEmpty()), 仅在两者均不可用时才回退检查 prefab
                     bool hasBag = false;
                     object rawHas = ReadMemberByName(bpSlot, "hasBackpack");
                     if (rawHas != null)
                     {
                         hasBag = Convert.ToBoolean(rawHas);
                     }
-                    if (!hasBag)
+                    else
                     {
                         bool empty;
                         if (TryInvokeIsEmpty(bpSlot, out empty))
                         {
                             hasBag = !empty;
                         }
-                    }
-                    if (!hasBag)
-                    {
-                        object prefabObj = ReadMemberByName(bpSlot, "prefab");
-                        if (!IsUnityNull(prefabObj)) hasBag = true;
+                        else
+                        {
+                            object prefabObj = ReadMemberByName(bpSlot, "prefab");
+                            hasBag = !IsUnityNull(prefabObj);
+                        }
                     }
                     if (!hasBag) return false;
 

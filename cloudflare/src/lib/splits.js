@@ -213,7 +213,7 @@ export function pickBetterCurveEvents(existingRaw, incomingRaw) {
 }
 
 // ===== 本局累计异常状态与昏迷/死亡统计 =====
-// 格式: { downs, deaths, aff: { pet: 375, drw: 224, ... } }
+// 格式: { downs, deaths, aff: { pet: 375, drw: 224, ... } } (不含负重 wt)
 const VALID_AFF_KEYS = new Set([
   "inj",
   "hun",
@@ -222,7 +222,6 @@ const VALID_AFF_KEYS = new Set([
   "crab",
   "cur",
   "drw",
-  "wt",
   "hot",
   "thn",
   "spr",
@@ -233,14 +232,24 @@ const VALID_AFF_KEYS = new Set([
 ]);
 
 export function parseAffStats(raw) {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
-  if (!raw || typeof raw !== "string" || raw.length <= 2) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
+  let obj = null;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw;
+  } else if (raw && typeof raw === "string" && raw.length > 2) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) obj = parsed;
+    } catch {
+      return null;
+    }
   }
+  if (!obj) return null;
+  if (obj.aff && typeof obj.aff === "object" && !Array.isArray(obj.aff) && "wt" in obj.aff) {
+    const cleanAff = { ...obj.aff };
+    delete cleanAff.wt;
+    return { ...obj, aff: cleanAff };
+  }
+  return obj;
 }
 
 export function sanitizeAffStatsJson(raw, { fromPeer = false } = {}) {

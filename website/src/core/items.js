@@ -2,9 +2,12 @@ import { esc } from "./dom.js";
 
 // 原版道具 WebP 雪碧图图集 (website/assets/items/atlas.json + sprite.webp)
 // 图标坐标与官方中文名统一以图集为数据源；图集加载前或未收录新道具时退回极简短标签
-let atlasState = "idle"; // idle | loading | ready | missing
+let atlasState = "idle"; // idle | loading | ready
 let atlasData = null;
+let atlasRetryAt = 0;
+const ATLAS_RETRY_DELAY_MS = 3000;
 const atlasListeners = new Set();
+const pendingSpriteEls = new Set();
 
 export function getItemAtlasState() {
   return atlasState;
@@ -16,9 +19,10 @@ export function ensureItemAtlas(onReady) {
       onReady(atlasData);
       return;
     }
-    if (atlasState !== "missing") atlasListeners.add(onReady);
+    atlasListeners.add(onReady);
   }
   if (atlasState !== "idle") return;
+  if (atlasRetryAt > 0 && Date.now() < atlasRetryAt) return;
   atlasState = "loading";
 
   fetch("./assets/items/atlas.json", { headers: { Accept: "application/json" } })
@@ -26,18 +30,21 @@ export function ensureItemAtlas(onReady) {
     .then((data) => {
       if (data && data.sprite && data.tile > 0 && (data.byId || data.byKey)) {
         atlasData = data;
+        atlasRetryAt = 0;
         atlasState = "ready";
-        for (const fn of atlasListeners) {
+        const listeners = Array.from(atlasListeners);
+        atlasListeners.clear();
+        for (const fn of listeners) {
           try { fn(atlasData); } catch {}
         }
       } else {
-        atlasState = "missing";
+        atlasState = "idle";
+        atlasRetryAt = Date.now() + ATLAS_RETRY_DELAY_MS;
       }
-      atlasListeners.clear();
     })
     .catch(() => {
-      atlasState = "missing";
-      atlasListeners.clear();
+      atlasState = "idle";
+      atlasRetryAt = Date.now() + ATLAS_RETRY_DELAY_MS;
     });
 }
 
@@ -148,30 +155,53 @@ export function renderItemSpriteHtml(key, { size = 18, className = "" } = {}) {
   return `<i class="${esc(cls)}" data-item-sprite="${esc(cleanKey)}" data-sprite-size="${px}"${styleAttr} aria-hidden="true"></i>`;
 }
 
+function applySpriteToElement(el) {
+  const key = el.getAttribute("data-item-sprite") || "";
+  const size = Number(el.getAttribute("data-sprite-size")) || 18;
+  const meta = resolveItemMeta({ k: key });
+  if (!meta || !meta.sprite) return false;
+  const { url, x, y, tile, width, height } = meta.sprite;
+  const scale = size / tile;
+  el.style.backgroundImage = `url('${url}')`;
+  el.style.backgroundSize = width > 0 && height > 0
+    ? `${(width * scale).toFixed(1)}px ${(height * scale).toFixed(1)}px`
+    : "auto";
+  el.style.backgroundPosition = `${(-x * scale).toFixed(1)}px ${(-y * scale).toFixed(1)}px`;
+  el.classList.add("is-ready");
+  return true;
+}
+
+function flushPendingSprites() {
+  for (const el of Array.from(pendingSpriteEls)) {
+    if (!el.isConnected) {
+      pendingSpriteEls.delete(el);
+      continue;
+    }
+    if (applySpriteToElement(el)) {
+      pendingSpriteEls.delete(el);
+    }
+  }
+}
+
 export function mountItemSprites(root = document) {
   if (!root || typeof root.querySelectorAll !== "function") return;
   const nodes = Array.from(root.querySelectorAll("[data-item-sprite]"));
   if (!nodes.length) return;
 
-  const apply = () => {
+  if (atlasState === "ready") {
     for (const el of nodes) {
-      if (!el.isConnected) continue;
-      const key = el.getAttribute("data-item-sprite") || "";
-      const size = Number(el.getAttribute("data-sprite-size")) || 18;
-      const meta = resolveItemMeta({ k: key });
-      if (!meta || !meta.sprite) continue;
-      const { url, x, y, tile, width, height } = meta.sprite;
-      const scale = size / tile;
-      el.style.backgroundImage = `url('${url}')`;
-      el.style.backgroundSize = width > 0 && height > 0
-        ? `${(width * scale).toFixed(1)}px ${(height * scale).toFixed(1)}px`
-        : "auto";
-      el.style.backgroundPosition = `${(-x * scale).toFixed(1)}px ${(-y * scale).toFixed(1)}px`;
-      el.classList.add("is-ready");
+      if (el.isConnected) applySpriteToElement(el);
     }
-  };
+    return;
+  }
 
-  ensureItemAtlas(apply);
+  for (const el of Array.from(pendingSpriteEls)) {
+    if (!el.isConnected) pendingSpriteEls.delete(el);
+  }
+  for (const el of nodes) {
+    if (el.isConnected) pendingSpriteEls.add(el);
+  }
+  ensureItemAtlas(flushPendingSprites);
 }
 
 export function renderItemSlotHtml(slot, { selected = false, mini = false } = {}) {

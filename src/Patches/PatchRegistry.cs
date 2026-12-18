@@ -5,7 +5,7 @@ using HarmonyLib;
 
 namespace PeakCSR
 {
-    // 逐个安全挂载 Harmony 补丁 + 输出启动自检报告 (方案 3.4.2)
+    // 逐个安全挂载 Harmony 补丁 + 输出启动自检报告
     // RANKED 版本更新导致个别方法签名变化时, 启动日志能一眼定位失效补丁
     public static class PatchRegistry
     {
@@ -40,6 +40,9 @@ namespace PeakCSR
             {
                 PcsrLog.LogWarning("[PeakCSR] 失效补丁 " + failed.Count + " 个 [" + string.Join(", ", failed.ToArray()) + "]");
             }
+
+            // PEAK 3.2.0 与 RANKED 1.6.0 的输入锁补丁不兼容, 在全部补丁挂载后做兼容处理
+            RankedSamplePostfixCompat.Install(harmony);
         }
 
         public static void UnpatchSelf()

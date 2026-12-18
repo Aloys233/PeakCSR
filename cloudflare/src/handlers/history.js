@@ -1,5 +1,6 @@
 // 历史战绩 (按 match_key 去重)
 import { jsonResp } from "../lib/http.js";
+import { parseSegmentWeights } from "../lib/splits.js";
 import { isPlaceholderName, repairPlaceholderName } from "../db/players.js";
 
 export async function handleHistory(url, env) {
@@ -15,8 +16,11 @@ export async function handleHistory(url, env) {
     `SELECT s.match_key, s.invite_code, s.seed, s.winner_steam_id, s.loser_steam_id,
             s.winner_delta, s.loser_delta, s.win_elo_before, s.win_elo_after,
             s.lose_elo_before, s.lose_elo_after,
-            s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type, s.duration_ms,
-            s.winner_progress, s.loser_progress, s.verify_method, s.is_void, s.settled_at,
+            s.level_index, s.ascent, s.format, s.playstyle, s.route, s.seed_type,
+            s.biome_code, s.end_reason, s.segment_weights, s.duration_ms,
+            s.winner_progress, s.loser_progress,
+            s.winner_entered_nadir, s.loser_entered_nadir,
+            s.verify_method, s.is_void, s.settled_at,
             wp.nickname AS winner_nickname, wp.player_name AS winner_name,
             lp.nickname AS loser_nickname, lp.player_name AS loser_name
      FROM (
@@ -52,17 +56,25 @@ export async function handleHistory(url, env) {
       opponentSteamId: isWinner ? r.loser_steam_id : r.winner_steam_id,
       opponentName: opponentName,
       delta: isWinner ? r.winner_delta : r.loser_delta,
+      opponentDelta: isVoid ? 0 : isWinner ? r.loser_delta : r.winner_delta,
       eloBefore: isWinner ? r.win_elo_before : r.lose_elo_before,
       eloAfter: isWinner ? r.win_elo_after : r.lose_elo_after,
+      opponentEloBefore: isWinner ? r.lose_elo_before : r.win_elo_before,
+      opponentEloAfter: isWinner ? r.lose_elo_after : r.win_elo_after,
       levelIndex: r.level_index,
       ascent: r.ascent,
       format: r.format,
       playstyle: r.playstyle || 0,
       route: r.route || 0,
       seedType: r.seed_type === undefined || r.seed_type === null ? -1 : r.seed_type,
+      biomeCode: r.biome_code || "",
+      endReason: r.end_reason || "",
+      segmentWeights: parseSegmentWeights(r.segment_weights),
       durationMs: r.duration_ms,
       myProgress: isWinner ? r.winner_progress : r.loser_progress,
       oppProgress: isWinner ? r.loser_progress : r.winner_progress,
+      myEnteredNadir: !!(isWinner ? r.winner_entered_nadir : r.loser_entered_nadir),
+      oppEnteredNadir: !!(isWinner ? r.loser_entered_nadir : r.winner_entered_nadir),
       verifyMethod: r.verify_method,
       settledAt: r.settled_at,
     };

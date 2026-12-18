@@ -128,6 +128,52 @@ export function resolveItemMeta(slot) {
   };
 }
 
+function buildSpriteStyle(sprite, size) {
+  const { url, x, y, tile, width, height } = sprite;
+  const scale = size / tile;
+  const bgW = width > 0 ? `${(width * scale).toFixed(1)}px` : "auto";
+  const bgH = height > 0 ? `${(height * scale).toFixed(1)}px` : "auto";
+  const bgX = `${(-x * scale).toFixed(1)}px`;
+  const bgY = `${(-y * scale).toFixed(1)}px`;
+  return `background-image:url('${esc(url)}');background-size:${bgW} ${bgH};background-position:${bgX} ${bgY}`;
+}
+
+export function renderItemSpriteHtml(key, { size = 18, className = "" } = {}) {
+  const cleanKey = String(key || "").trim();
+  if (!cleanKey) return "";
+  const px = Number(size) > 0 ? Number(size) : 18;
+  const meta = resolveItemMeta({ k: cleanKey });
+  const cls = [className, meta && meta.sprite ? "is-ready" : ""].filter(Boolean).join(" ");
+  const styleAttr = meta && meta.sprite ? ` style="${buildSpriteStyle(meta.sprite, px)}"` : "";
+  return `<i class="${esc(cls)}" data-item-sprite="${esc(cleanKey)}" data-sprite-size="${px}"${styleAttr} aria-hidden="true"></i>`;
+}
+
+export function mountItemSprites(root = document) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  const nodes = Array.from(root.querySelectorAll("[data-item-sprite]"));
+  if (!nodes.length) return;
+
+  const apply = () => {
+    for (const el of nodes) {
+      if (!el.isConnected) continue;
+      const key = el.getAttribute("data-item-sprite") || "";
+      const size = Number(el.getAttribute("data-sprite-size")) || 18;
+      const meta = resolveItemMeta({ k: key });
+      if (!meta || !meta.sprite) continue;
+      const { url, x, y, tile, width, height } = meta.sprite;
+      const scale = size / tile;
+      el.style.backgroundImage = `url('${url}')`;
+      el.style.backgroundSize = width > 0 && height > 0
+        ? `${(width * scale).toFixed(1)}px ${(height * scale).toFixed(1)}px`
+        : "auto";
+      el.style.backgroundPosition = `${(-x * scale).toFixed(1)}px ${(-y * scale).toFixed(1)}px`;
+      el.classList.add("is-ready");
+    }
+  };
+
+  ensureItemAtlas(apply);
+}
+
 export function renderItemSlotHtml(slot, { selected = false, mini = false } = {}) {
   const meta = resolveItemMeta(slot);
   const cls = `live-slot${selected ? " is-selected" : ""}${mini ? " is-mini" : ""}${meta ? ` cat-${meta.cat}` : " is-empty"}`;
@@ -142,14 +188,8 @@ export function renderItemSlotHtml(slot, { selected = false, mini = false } = {}
   const usesHtml = meta.uses > 0 ? `<em class="live-slot-uses mono">${meta.uses}</em>` : "";
 
   if (meta.sprite) {
-    const { url, x, y, tile, width, height } = meta.sprite;
     const size = mini ? 24 : 28;
-    const scale = size / tile;
-    const bgW = width > 0 ? `${(width * scale).toFixed(1)}px` : "auto";
-    const bgH = height > 0 ? `${(height * scale).toFixed(1)}px` : "auto";
-    const bgX = `${(-x * scale).toFixed(1)}px`;
-    const bgY = `${(-y * scale).toFixed(1)}px`;
-    const style = `background-image:url('${esc(url)}');background-size:${bgW} ${bgH};background-position:${bgX} ${bgY}`;
+    const style = buildSpriteStyle(meta.sprite, size);
     return `<span class="${cls} has-sprite" data-tip="${esc(meta.zh)}"${tipSub ? ` data-tip-sub="${esc(tipSub)}"` : ""}><i class="live-slot-sprite" style="${style}" aria-hidden="true"></i>${usesHtml}</span>`;
   }
 

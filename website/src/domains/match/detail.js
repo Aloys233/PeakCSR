@@ -4,9 +4,10 @@ import { clockMs, dateTime, integer, percent, timeAgo } from "../../core/format.
 import {
   ascentMultiplier, biomeByKey, biomeBySig, formatInfo,
   playstyleInfo, PURE_BODY_MULTIPLIER, resolveBiomeRouteCode,
-  resolveProgressSegments, seedTypeHex, seedTypeStartName
+  resolveProgressSegments, seedTypeHex, seedTypeItemKey, seedTypeStartName
 } from "../../core/game.js";
 import { gradePill, mountGradeStars } from "../../core/grade.js";
+import { ensureItemAtlas, mountItemSprites, renderItemSpriteHtml } from "../../core/items.js";
 import { buildHash } from "../../core/router.js";
 import { buildMatchClimbModel, mountClimbCurve, renderClimbCurveShell } from "../../core/climb-curve.js";
 import { hasAnyAffStats, renderAffStatsSection } from "../../core/status-stats.js";
@@ -241,6 +242,7 @@ function renderInfoColumn(meta, detail) {
   const totalMult = (isPure ? mult * PURE_BODY_MULTIPLIER : mult).toFixed(2);
   const gemText = Number(meta.seedType) >= 0 ? seedTypeStartName(meta.seedType) : "";
   const gemColor = Number(meta.seedType) >= 0 ? seedTypeHex(meta.seedType) : "";
+  const gemKey = Number(meta.seedType) >= 0 ? seedTypeItemKey(meta.seedType) : "";
   const seedVal = Number(meta.seed) > 0 ? String(integer(meta.seed)) : "";
   const routeCap = renderRouteCodeCapsule(meta, detail);
   const shareUrl = `${location.origin}${location.pathname}${buildHash("/matches", { match: meta.matchKey })}`;
@@ -265,7 +267,7 @@ function renderInfoColumn(meta, detail) {
 
       ${(routeCap || gemText) ? `<div class="info-cap-tier is-t2">
         ${routeCap}
-        ${gemText ? `<span class="info-cap cap-t2 cap-gem" style="--gem-c:${gemColor}" data-tip="本局开局宝石"><i class="gem-dot" aria-hidden="true"></i>${esc(gemText)}</span>` : ""}
+        ${gemText ? `<span class="info-cap cap-t2 cap-gem" style="--gem-c:${gemColor}" data-tip="本局开局宝石">${gemKey ? renderItemSpriteHtml(gemKey, { size: 18, className: "gem-icon" }) : ""}${esc(gemText)}</span>` : ""}
       </div>` : ""}
 
       <div class="info-cap-tier is-t3">
@@ -354,6 +356,7 @@ export function bindMatchFeed(container, metaByKey, { autoExpandKey = "" } = {})
   if (!container) return;
 
   const cards = container.querySelectorAll(".mcard[data-match-key]");
+  if (cards.length) ensureItemAtlas();
 
   function bindDrawerActions(root) {
     const linkBtn = root.querySelector(".copy-match-link");
@@ -440,6 +443,7 @@ export function bindMatchFeed(container, metaByKey, { autoExpandKey = "" } = {})
       card.dataset.detailLoaded = "loading";
       clip.innerHTML = renderDrawerHtml(meta, null, { loading: true });
       mountGradeStars(clip);
+      mountItemSprites(clip);
       bindDrawerActions(clip);
     }
 
@@ -481,6 +485,7 @@ export function bindMatchFeed(container, metaByKey, { autoExpandKey = "" } = {})
         }
       }
       mountGradeStars(clip);
+      mountItemSprites(clip);
       bindDrawerActions(clip);
       if (!error) bindSplitModeToggle(clip, meta, detail);
     };

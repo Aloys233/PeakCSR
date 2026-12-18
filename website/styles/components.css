@@ -993,16 +993,19 @@ a.mcard-name:hover { color: var(--accent-hi); }
 }
 .route-ch.is-unknown { color: var(--text-tertiary); }
 .cap-gem {
+  padding: 3px 11px 3px 7px;
+  gap: 5px;
   border-color: color-mix(in srgb, var(--gem-c, var(--rule)) 48%, transparent);
   background: color-mix(in srgb, var(--gem-c, var(--inset)) 13%, var(--paper-edge));
   color: var(--ink);
 }
-.gem-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--gem-c, var(--text-tertiary));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--gem-c, transparent) 70%, transparent);
+.gem-icon {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .35));
 }
 
 /* 层级 3：种子 / 房间 / 分享链接（轻量等宽胶囊） */

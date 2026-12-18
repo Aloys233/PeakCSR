@@ -4,6 +4,7 @@ set -euo pipefail
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/"
 REMOTE_USER="${REMOTE_USER:-dbjd}"
 REMOTE_HOST="${REMOTE_HOST:-38.65.95.65}"
+REMOTE_PORT="${REMOTE_PORT:-2222}"
 REMOTE_DIR="${REMOTE_DIR:-/var/www/pcsr/}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
 
@@ -20,7 +21,7 @@ RSYNC_ARGS=(-az --delete --human-readable --itemize-changes
   --exclude='.git/' --exclude='deploy.sh' --exclude='.DS_Store'
   --chmod=F644,D755
   --rsync-path='sudo rsync'
-  -e "ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
+  -e "ssh -p $REMOTE_PORT -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
   RSYNC_ARGS+=(--dry-run)
 fi

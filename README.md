@@ -335,6 +335,7 @@ PCSR 采用与原版 `PEAK RANKED` 完全一致的原生视觉语言（蓝白标
   - 天梯榜与个人资料卡中内置的国旗位图资源来自 [Twemoji](https://github.com/twitter/twemoji)（图形部分遵循 CC-BY 4.0 协议）。完整署名与说明请参见 [第三方资源声明文档](https://github.com/DBJD-CR/PeakCSR/blob/main/docs/THIRD_PARTY_NOTICES.md)。
   - `assets/sfx/` 目录下的音频文件**不适用**上述开源协议。这些音频版权归 `Mojang/Microsoft` 所有，仅供本模组运行时内部使用，请勿提取或用于其他任何用途。
   - 网站展示字体 [Darumadrop One](https://github.com/ManiackersDesign/darumadrop) © 2020 The Darumadrop Project Authors，由 Maniackers Design 设计，采用 SIL Open Font License 1.1 授权，许可原文见 [OFL.txt](https://github.com/DBJD-CR/PeakCSR/blob/main/website/assets/fonts/OFL.txt)。
+  - 门户网站实时观战与战报展示所用的道具雪碧图及状态图标取自《PEAK》游戏本体美术资源，版权归原权利人所有，仅供本站点非商业展示，**不适用**上述开源协议。
 - **特别致谢**：
   - 感谢 [@芜狐huly](https://github.com/wuhuly) 为模组反馈并测试出了大量 Bug。
   - 感谢 **ThomasAusHH** 开发的 `PEAK RANKED` 模组，为社区提供了极其出色的底层 Live Race 联机同步与原生 UI 基础设施。

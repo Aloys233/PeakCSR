@@ -324,6 +324,7 @@ If you have any questions, suggestions, or bug reports regarding this mod, feel 
   - Country flag bitmaps embedded in the leaderboard and profile cards are sourced from [Twemoji](https://github.com/twitter/twemoji) (graphics licensed under CC-BY 4.0). See [THIRD_PARTY_NOTICES.md](https://github.com/DBJD-CR/PeakCSR/blob/main/docs/THIRD_PARTY_NOTICES.md) for full attribution and details.
   - Audio files under `assets/sfx/` are **not** covered by the open-source license above. Those sound effects are © `Mojang / Microsoft` and are included solely for internal runtime playback within this mod; do not extract or redistribute them for any other purpose.
   - Website display font [Darumadrop One](https://github.com/ManiackersDesign/darumadrop) © 2020 The Darumadrop Project Authors, designed by Maniackers Design, licensed under the SIL Open Font License 1.1. License text: [OFL.txt](https://github.com/DBJD-CR/PeakCSR/blob/main/website/assets/fonts/OFL.txt).
+  - The item icon sprite sheet and status icons used by the portal's live spectator and match report views are sourced from PEAK's own game assets; all rights remain with their respective owners, and they are **not** covered by the open-source license above.
 - **Special Thanks**:
   - Thanks to [@wuhuly](https://github.com/wuhuly) for reporting and testing a large number of bugs.
   - Huge thanks to **ThomasAusHH**, author of `PEAK RANKED`, for providing the community with an exceptional Live Race networking and native UI foundation.

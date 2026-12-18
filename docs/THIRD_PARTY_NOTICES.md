@@ -65,3 +65,12 @@
 - 版权：Copyright 2020 The Darumadrop Project Authors，由 Maniackers Design 设计。
 - 许可：采用 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/)，许可原文见 `website/assets/fonts/OFL.txt`
 - 说明：字体文件原样引入，未做字形修改。字体许可允许随软件免费分发，但不允许单独售卖字体本身。
+
+## PEAK 原版美术资源（网站道具与状态图标）
+
+- 来源：《PEAK》游戏客户端本体资源（`PEAK_Data/resources.assets` 中的 `ItemDatabase` 与 `Localized_Text`）
+- 用途：
+  - `website/assets/items/sprite.webp` 与 `website/assets/items/atlas.json`：读取游戏 `Item.UIData.icon` 的 512×512 贴图，缩放为 48×48 拼成的 WebP 雪碧图（192 个道具，16 列 × 12 行）；`atlas.json` 记录各道具的 itemID / prefab 名、官方简体中文名与图集切片位置。由 `website/src/core/items.js` 加载，用于门户网站实时观战页面的道具槽与额外手持槽。
+  - `website/assets/status/` 下的 17 张 PNG：游戏本体异常状态与体力/死亡图标（`Injury`、`Hunger`、`Cold`、`Poison`、`Crab`、`Curse`、`Drowsy`、`Weight`、`Hot`、`Thorns`、`Spores`、`Web`、`Arrow`、`Petrify`、`FlyTrap`、`Stamina`、`Dead`）。由 `website/src/core/status-stats.js` 加载，用于实时观战、战报详情与攀登曲线的状态条及累计异常统计卡片。
+- 版权：美术素材版权归原权利人（Landfall）所有。
+- 说明：以上图标仅在本免费、非商业的同人作品（PeakCSR 门户网站）中用于展示对局遥测数据，图形未做内容修改（仅缩放与拼图），未主张任何所有权，不适用本项目的 AGPL-3.0 开源协议。如您是权利人且对此有疑问，请提交 Issue 或直接联系我，我会尽快处理。

@@ -1099,15 +1099,15 @@ namespace PeakCSR
                 KeepNickname = false,
                 OnDone = (ok, err) =>
                 {
-                _profileNickBusy = false;
-                if (_profileNickSave != null) _profileNickSave.interactable = true;
-                if (ok)
-                {
-                    PeakCsrPrompt.Info(CsrLoc.T("profile.nick.label"), CsrLoc.T("profile.nick.saved"));
-                    PcsrMenuWindow host = PcsrMenuWindow.Instance;
-                    if (host != null) host.RefreshAll();
-                    return;
-                }
+                    _profileNickBusy = false;
+                    if (_profileNickSave != null) _profileNickSave.interactable = true;
+                    if (ok)
+                    {
+                        PeakCsrPrompt.Info(CsrLoc.T("profile.nick.label"), CsrLoc.T("profile.nick.saved"));
+                        PcsrMenuWindow host = PcsrMenuWindow.Instance;
+                        if (host != null) host.RefreshAll();
+                        return;
+                    }
                     PeakCsrPrompt.Info(CsrLoc.T("profile.nick.label"),
                         CsrLoc.T("profile.nick.failed", DescribeProfileError(err)));
                 }

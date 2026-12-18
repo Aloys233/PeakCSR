@@ -279,7 +279,10 @@ async function tryWriteAudit(env, action, payloadObj, note, now) {
 
 // 后到上报者的分段补写 (支持本人实报覆盖对手观测兜底, 也允许用对手观测兜底填补空缺)
 async function mergeLateSplits(env, key, settledRow, reporterId, mySplitsJson, myObservedOppSplitsJson, now) {
-  if ((!mySplitsJson || String(mySplitsJson).length <= 2) && (!myObservedOppSplitsJson || String(myObservedOppSplitsJson).length <= 2)) {
+  if (
+    (!mySplitsJson || String(mySplitsJson).length <= 2) &&
+    (!myObservedOppSplitsJson || String(myObservedOppSplitsJson).length <= 2)
+  ) {
     return;
   }
   const iAmWinner = settledRow.winner_steam_id === reporterId;
@@ -320,7 +323,16 @@ async function mergeLateSplits(env, key, settledRow, reporterId, mySplitsJson, m
 }
 
 // 后到上报者的赛局元数据补写 (宝石类型 / 群系代码 / 锚点链权重 / 败方精确结束原因)
-async function mergeLateMatchMeta(env, key, settledRow, reporterId, seedType, biomeCode, endReason, segmentWeightsJson) {
+async function mergeLateMatchMeta(
+  env,
+  key,
+  settledRow,
+  reporterId,
+  seedType,
+  biomeCode,
+  endReason,
+  segmentWeightsJson,
+) {
   if (!settledRow || settledRow.is_void) return;
   const isParticipant = settledRow.winner_steam_id === reporterId || settledRow.loser_steam_id === reporterId;
   if (!isParticipant) return;
@@ -346,7 +358,12 @@ async function mergeLateMatchMeta(env, key, settledRow, reporterId, seedType, bi
     nextReason = endReason;
   }
 
-  if (nextSeedType === curSeedType && nextBiome === curBiome && nextReason === curReason && nextWeights === curWeights) {
+  if (
+    nextSeedType === curSeedType &&
+    nextBiome === curBiome &&
+    nextReason === curReason &&
+    nextWeights === curWeights
+  ) {
     return;
   }
 

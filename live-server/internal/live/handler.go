@@ -10,21 +10,22 @@ import (
 )
 
 type ServerConfig struct {
-	SharedSalt         string
-	RequireSignature   bool
-	MaxClockSkew       time.Duration
-	TrustProxy         bool
-	HeartbeatInterval  time.Duration
-	PushRatePerMin     int
-	AllowedCORSOrigin  string
-	Logger             *slog.Logger
+	SharedSalt        string
+	RequireSignature  bool
+	MaxClockSkew      time.Duration
+	TrustProxy        bool
+	HeartbeatInterval time.Duration
+	PushRatePerMin    int
+	AllowedCORSOrigin string
+	Logger            *slog.Logger
 }
 
 type Handler struct {
-	hub     *Hub
-	cfg     ServerConfig
-	limiter *RateLimiter
-	logger  *slog.Logger
+	hub          *Hub
+	cfg          ServerConfig
+	limiter      *RateLimiter
+	curveLimiter *RateLimiter
+	logger       *slog.Logger
 }
 
 func NewHandler(hub *Hub, cfg ServerConfig) *Handler {
@@ -52,7 +53,9 @@ func NewHandler(hub *Hub, cfg ServerConfig) *Handler {
 		hub:     hub,
 		cfg:     cfg,
 		limiter: NewRateLimiter(cfg.PushRatePerMin, time.Minute, 4096),
-		logger:  logger,
+		// 曲线查询由观战页每 5 秒轮询一次 (展开几张卡 = 几路), 按 IP 给 120 次/分钟
+		curveLimiter: NewRateLimiter(120, time.Minute, 4096),
+		logger:       logger,
 	}
 }
 
@@ -60,6 +63,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/live/push", h.handlePush)
 	mux.HandleFunc("/api/live/stream", h.handleStream)
 	mux.HandleFunc("/api/live/snapshot", h.handleSnapshot)
+	mux.HandleFunc("/api/live/curve", h.handleCurve)
 	mux.HandleFunc("/api/live/health", h.handleHealth)
 }
 
@@ -156,6 +160,38 @@ func (h *Handler) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		"serverNow": snap.ServerNow,
 		"matches":   snap.Matches,
 	})
+}
+
+// handleCurve: GET /api/live/curve?id=m_xxxxxxxxxxxx
+// 返回某场公开对局双方的攀爬曲线; 网页展开卡片时轮询, 避免把整条曲线塞进每次 SSE upsert。
+func (h *Handler) handleCurve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		h.writeCORS(w)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		h.writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+
+	ip := ExtractClientIP(r, h.cfg.TrustProxy)
+	if !h.curveLimiter.Allow("curve|"+ip, time.Now()) {
+		h.writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limited"})
+		return
+	}
+
+	id := r.URL.Query().Get("id")
+	if !IsValidMatchID(id) {
+		h.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid id"})
+		return
+	}
+	view, ok := h.hub.CurveSnapshot(id)
+	if !ok {
+		h.writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "match not found"})
+		return
+	}
+	h.writeJSON(w, http.StatusOK, view)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {

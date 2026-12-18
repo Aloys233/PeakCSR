@@ -1011,6 +1011,446 @@ button.info-cap { cursor: pointer; transition: border-color 150ms ease-out, colo
 button.info-cap:hover { border-color: var(--band-hi); color: var(--ink); background: var(--inset-hi); }
 button.info-cap.is-copied { border-color: var(--live); color: var(--live); background: var(--pill-won-bg); }
 .cap-action .icon { width: 12px; height: 12px; }
+
+/* ===== 累计异常状态与昏迷/死亡统计（战报抽屉 & 实时观战共用） ===== */
+.mcard-aff-slot:empty { display: none; }
+.aff-stats-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.aff-stats-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.aff-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.aff-card {
+  --aff-card-bg: var(--svs-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--aff-card-bg);
+  min-width: 0;
+}
+.aff-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aff-card-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.aff-side-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--svs-left-lead);
+}
+.aff-card.is-right .aff-side-dot {
+  background: var(--svs-right-lead);
+}
+.aff-card-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aff-card-role {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.aff-card-counters {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.aff-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+}
+.aff-counter b {
+  font-weight: 800;
+}
+.aff-counter.is-nonzero {
+  color: #ff6db2;
+}
+:root[data-theme="light"] .aff-counter.is-nonzero {
+  color: #be185d;
+}
+.aff-counter.is-death.is-nonzero {
+  color: var(--loss);
+}
+.aff-meta-ico {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+}
+.aff-meta-img {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+}
+.aff-card-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 15px;
+  min-height: 22px;
+}
+.aff-stat-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--aff-c, var(--text-secondary));
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: default;
+}
+.aff-stat-item b {
+  font-weight: 800;
+  letter-spacing: .2px;
+}
+.aff-stat-item.is-dark-aff {
+  filter: drop-shadow(0 0 1.4px rgba(223, 218, 194, .82)) drop-shadow(0 0 3px var(--aff-sh, #635660));
+}
+:root[data-theme="light"] .aff-stat-item.is-light-aff {
+  color: #64748b;
+}
+.aff-stat-ico {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+}
+.aff-card-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+/* ===== 攀登曲线（战报抽屉 & 实时观战共用） ===== */
+.mcard-curve-slot { min-width: 0; }
+.climb-curve-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.climb-curve-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.climb-curve-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.climb-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.climb-badge.is-live {
+  background: var(--pill-won-bg);
+  border: 1px solid var(--live-strip-border);
+  color: var(--live);
+}
+.climb-badge.is-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--live-ring);
+}
+.climb-badge.is-est {
+  background: var(--inset);
+  border: 1px solid var(--rule);
+  color: var(--text-tertiary);
+  cursor: help;
+}
+.climb-curve-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  letter-spacing: .1px;
+}
+
+.climb-curve-stage {
+  position: relative;
+  width: 100%;
+  height: 272px;
+  border-radius: 12px;
+  border: 1px solid var(--climb-border);
+  background: var(--climb-bg);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.climb-curve-section.is-compact .climb-curve-stage {
+  height: 248px;
+}
+.climb-curve-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.climb-curve-canvas:focus-visible {
+  outline: 2px solid var(--accent-hi);
+  outline-offset: -2px;
+}
+.climb-curve-empty,
+.climb-curve-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 26px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--climb-border);
+  background: var(--climb-bg);
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+.climb-curve-empty {
+  position: absolute;
+  inset: 0;
+  border: 0;
+}
+.climb-curve-empty[hidden],
+.climb-curve-canvas[hidden],
+.climb-curve-tooltip[hidden] {
+  display: none;
+}
+
+/* 悬停对比卡片 */
+.climb-curve-tooltip {
+  position: absolute;
+  z-index: 6;
+  min-width: 162px;
+  max-width: 248px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--tooltip-border);
+  background: var(--tooltip-bg);
+  box-shadow: var(--tooltip-shadow);
+  pointer-events: none;
+  font-size: 12px;
+  color: var(--ink);
+  backdrop-filter: blur(8px);
+}
+.climb-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px dashed var(--rule);
+}
+.climb-tip-head strong { font-size: 12.5px; color: var(--ink); }
+.climb-tip-zone {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--z-c, var(--text-secondary));
+  background: color-mix(in srgb, var(--z-c, var(--band)) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--z-c, var(--band)) 36%, transparent);
+}
+.climb-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+.climb-tip-row i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.climb-tip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.climb-tip-row strong { font-size: 12.5px; color: var(--ink); }
+.climb-tip-diff {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--rule);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.climb-tip-diff b { color: var(--accent-hi); }
+.climb-tip-fire,
+.climb-tip-event {
+  margin-top: 5px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.climb-tip-fire {
+  background: rgba(255, 122, 15, .14);
+  color: var(--accent-hi);
+}
+.climb-tip-event.is-death {
+  background: rgba(255, 107, 92, .16);
+  color: var(--loss);
+}
+.climb-tip-event.is-petrify {
+  background: rgba(133, 140, 171, .2);
+  color: #b4bcdb;
+}
+:root[data-theme="light"] .climb-tip-event.is-petrify {
+  color: #464e70;
+}
+.climb-tip-event.is-down {
+  background: rgba(255, 92, 164, .16);
+  color: #ff6db2;
+}
+:root[data-theme="light"] .climb-tip-event.is-down {
+  color: #be185d;
+}
+
+/* 底部图例胶囊栏（对标参考图底部交互芯片） */
+.climb-curve-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.climb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--climb-border);
+  background: var(--climb-chip-bg);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out;
+}
+.climb-chip:hover {
+  background: var(--climb-chip-hover);
+  border-color: color-mix(in srgb, var(--chip-c, var(--accent-hi)) 48%, var(--climb-border));
+}
+.climb-chip.is-muted {
+  opacity: .42;
+}
+.climb-chip.is-muted span {
+  text-decoration: line-through;
+}
+.climb-chip-line {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--chip-c, var(--accent-hi));
+  flex-shrink: 0;
+}
+.climb-chip-fire,
+.climb-chip-ico,
+.climb-chip-img {
+  width: 15px;
+  height: 15px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+}
+.climb-chip-mask {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+}
+.climb-chip.is-fire b,
+.climb-chip.is-petrify b,
+.climb-chip.is-death b,
+.climb-chip.is-down b {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.climb-chip.is-reset {
+  margin-left: auto;
+  border-color: var(--tag-format-border);
+  background: var(--tag-format-bg);
+  color: var(--tag-format-ink);
+  font-size: 11.5px;
+}
+.climb-chip.is-reset:hover {
+  border-color: var(--band-hi);
+}
 .delta { font-size: 12px; font-weight: 800; white-space: nowrap; }
 .delta.up { color: var(--live); }
 .delta.down { color: var(--loss); }
@@ -1170,6 +1610,14 @@ button.info-cap.is-copied { border-color: var(--live); color: var(--live); backg
   .svs-time { font-size: 13px; }
   .svs-biome { font-size: 11px; }
   .svs-lag { font-size: 10.5px; }
+  .aff-cards-grid { grid-template-columns: 1fr; }
+  .aff-card { padding: 10px 12px; }
+  .aff-stat-item { font-size: 13.5px; }
+  .aff-stat-ico { width: 16px; height: 16px; }
+  .climb-curve-stage { height: 224px; }
+  .climb-curve-section.is-compact .climb-curve-stage { height: 214px; }
+  .climb-curve-hint { font-size: 10px; }
+  .climb-chip { min-height: 27px; padding: 3px 10px; font-size: 11.5px; }
   .search-panel .search-body { padding: 19px 18px 20px; }
   .search-form { flex-direction: column; }
   .search-form .button { width: 100%; }

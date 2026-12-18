@@ -864,15 +864,40 @@
 
 .live-pstates { display: flex; flex-wrap: wrap; gap: 6px; }
 .live-pstate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 7px;
   border-radius: 6px;
   font-size: 11px;
   font-weight: 700;
 }
+.live-pstate-ico {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+}
+.live-pstate-img {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+}
 .live-pstate.is-win { background: var(--pill-won-bg); color: var(--live); }
 .live-pstate.is-peak { background: var(--tag-pure-bg); color: var(--accent-hi); }
 .live-pstate.is-dead { background: var(--pill-lost-bg); color: var(--loss); }
 .live-pstate.is-down { background: var(--tag-warn-bg); color: var(--gold); }
+.live-pstate.is-petrify { background: rgba(133, 140, 171, .2); color: #b4bcdb; }
+:root[data-theme="light"] .live-pstate.is-petrify { color: #464e70; }
 .live-pstate.is-nadir { background: rgba(136, 159, 245, .18); color: #9eb3ff; }
 .live-pstate.is-offline { background: var(--paper); color: var(--text-tertiary); border: 1px dashed var(--rule); }
 
@@ -1140,7 +1165,15 @@
 .live-to-matches { font-size: 12px; }
 
 .live-splits-drawer {
-  padding: 0 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 16px 16px;
+}
+.live-curve-slot,
+.live-aff-slot,
+.live-splits-slot {
+  min-width: 0;
 }
 .live-splits-empty {
   padding: 12px;

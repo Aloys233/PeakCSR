@@ -41,6 +41,13 @@ namespace PeakCSR
             // 随战报保存的分段快照: 补传时一并重投, 避免走离线队列后丢失赛段
             public List<CloudSplitDto> MySplits;
             public List<CloudSplitDto> OppSplits;
+            // 随战报保存的攀爬曲线: 补传时一并重投
+            public long[][] MyCurve;
+            public long[][] OppCurve;
+            public List<ClimbCurveEvent> MyEvents;
+            public List<ClimbCurveEvent> OppEvents;
+            public AffStatsDto MyAffStats;
+            public AffStatsDto OppAffStats;
             public int Attempts;
             public float NextAttemptAt;
             // 首次登记时刻: 判定 pending 是否已长期卡死
@@ -138,6 +145,12 @@ namespace PeakCSR
                     VoidReason = r.VoidReason ?? "",
                     MySplits = r.MySplits,
                     OppSplits = r.OppSplits,
+                    MyCurve = r.MyCurve,
+                    OppCurve = r.OppCurve,
+                    MyEvents = r.MyEvents,
+                    OppEvents = r.OppEvents,
+                    MyAffStats = r.MyAffStats,
+                    OppAffStats = r.OppAffStats,
                     // 跨进程恢复的条目重置尝试计数
                     Attempts = 0,
                     // 沿用磁盘里的首次登记时间: 重启不应该把已经等了很久的局"洗白"
@@ -186,6 +199,12 @@ namespace PeakCSR
                     VoidReason = e.VoidReason,
                     MySplits = e.MySplits,
                     OppSplits = e.OppSplits,
+                    MyCurve = e.MyCurve,
+                    OppCurve = e.OppCurve,
+                    MyEvents = e.MyEvents,
+                    OppEvents = e.OppEvents,
+                    MyAffStats = e.MyAffStats,
+                    OppAffStats = e.OppAffStats,
                     Attempts = e.Attempts
                 });
             }
@@ -215,6 +234,24 @@ namespace PeakCSR
                     {
                         e.OppSplits = request.OppSplits;
                     }
+                    if (request.MyCurve != null && (e.MyCurve == null || request.MyCurve.Length > e.MyCurve.Length))
+                    {
+                        e.MyCurve = request.MyCurve;
+                    }
+                    if (request.OppCurve != null && (e.OppCurve == null || request.OppCurve.Length > e.OppCurve.Length))
+                    {
+                        e.OppCurve = request.OppCurve;
+                    }
+                    if (request.MyEvents != null && (e.MyEvents == null || request.MyEvents.Count > e.MyEvents.Count))
+                    {
+                        e.MyEvents = request.MyEvents;
+                    }
+                    if (request.OppEvents != null && (e.OppEvents == null || request.OppEvents.Count > e.OppEvents.Count))
+                    {
+                        e.OppEvents = request.OppEvents;
+                    }
+                    if (request.MyAffStats != null && e.MyAffStats == null) e.MyAffStats = request.MyAffStats;
+                    if (request.OppAffStats != null && e.OppAffStats == null) e.OppAffStats = request.OppAffStats;
                     if (!string.IsNullOrEmpty(request.BiomeCode) && string.IsNullOrEmpty(e.BiomeCode)) e.BiomeCode = request.BiomeCode;
                     if (!string.IsNullOrEmpty(request.EndReason) && string.IsNullOrEmpty(e.EndReason)) e.EndReason = request.EndReason;
                     if (request.SegmentWeights != null && request.SegmentWeights.Length > 0 && (e.SegmentWeights == null || e.SegmentWeights.Length == 0))
@@ -251,6 +288,12 @@ namespace PeakCSR
                 VoidReason = request.VoidReason ?? "",
                 MySplits = request.MySplits,
                 OppSplits = request.OppSplits,
+                MyCurve = request.MyCurve,
+                OppCurve = request.OppCurve,
+                MyEvents = request.MyEvents,
+                OppEvents = request.OppEvents,
+                MyAffStats = request.MyAffStats,
+                OppAffStats = request.OppAffStats,
                 Integrity = request.Integrity,
                 Attempts = 0,
                 FirstSeenUnixSec = NowUnixSec(),
@@ -356,6 +399,12 @@ namespace PeakCSR
                         OppEnteredNadir = e.OppEnteredNadir,
                         MySplits = e.MySplits,
                         OppSplits = e.OppSplits,
+                        MyCurve = e.MyCurve,
+                        OppCurve = e.OppCurve,
+                        MyEvents = e.MyEvents,
+                        OppEvents = e.OppEvents,
+                        MyAffStats = e.MyAffStats,
+                        OppAffStats = e.OppAffStats,
                         Integrity = e.Integrity
                     }, r => { delivered = r; }, false);
 

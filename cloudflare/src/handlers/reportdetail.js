@@ -3,6 +3,7 @@
 // 只返回"是否命中 + 双方分段", 基础的胜负/ELO/地图信息由 history 列表已有,
 // 这样详情接口的响应体很小, 也避免重复查询 settled_matches 两次。
 import { jsonResp } from "../lib/http.js";
+import { parseCurveArray, parseCurveEventsArray, parseAffStats } from "../lib/splits.js";
 
 export async function handleReportDetail(url, env) {
   const matchKey = (url.searchParams.get("matchKey") || "").trim();
@@ -12,17 +13,21 @@ export async function handleReportDetail(url, env) {
   // matchKey 是 "房间号|种子", 对战双方与旁观者都可能知道, 不能当授权凭据。
   if (!steamId) return jsonResp({ ok: false, error: "Missing steamId" }, 400);
 
+  // 分段与攀爬曲线各自独立落库: 以结算行为主表, 两者任一缺失都不影响另一份返回
   const row = await env.DB.prepare(
-    `SELECT s.match_key, s.winner_splits, s.loser_splits, s.version, s.updated_at,
+    `SELECT m.match_key, s.winner_splits, s.loser_splits, s.updated_at,
+            c.winner_curve, c.loser_curve, c.winner_events, c.loser_events,
+            c.winner_aff_stats, c.loser_aff_stats,
             m.winner_steam_id, m.loser_steam_id
-     FROM match_splits s
-     JOIN settled_matches m ON m.match_key = s.match_key
-     WHERE s.match_key = ?`,
+     FROM settled_matches m
+     LEFT JOIN match_splits s ON s.match_key = m.match_key
+     LEFT JOIN match_curves c ON c.match_key = m.match_key
+     WHERE m.match_key = ?`,
   )
     .bind(matchKey)
     .first();
 
-  if (!row) return jsonResp({ ok: true, found: false, splits: [] }, 200);
+  if (!row) return jsonResp({ ok: true, found: false, splits: [], myCurve: [], oppCurve: [], myEvents: [], oppEvents: [], myAffStats: null, oppAffStats: null }, 200);
 
   // 请求方必须是这一局的参与者
   if (row.winner_steam_id !== steamId && row.loser_steam_id !== steamId) {
@@ -32,6 +37,12 @@ export async function handleReportDetail(url, env) {
   const iAmWinner = row.winner_steam_id === steamId;
   const myRaw = iAmWinner ? row.winner_splits : row.loser_splits;
   const oppRaw = iAmWinner ? row.loser_splits : row.winner_splits;
+  const myCurveRaw = iAmWinner ? row.winner_curve : row.loser_curve;
+  const oppCurveRaw = iAmWinner ? row.loser_curve : row.winner_curve;
+  const myEventsRaw = iAmWinner ? row.winner_events : row.loser_events;
+  const oppEventsRaw = iAmWinner ? row.loser_events : row.winner_events;
+  const myAffRaw = iAmWinner ? row.winner_aff_stats : row.loser_aff_stats;
+  const oppAffRaw = iAmWinner ? row.loser_aff_stats : row.winner_aff_stats;
 
   return jsonResp(
     {
@@ -40,6 +51,13 @@ export async function handleReportDetail(url, env) {
       // 双方都返回, 回看页可以并列对比
       mySplits: safeParse(myRaw),
       oppSplits: safeParse(oppRaw),
+      // 攀爬曲线: [[相对开赛毫秒, 进度千分比], ...]; 旧局没有记录时为空数组
+      myCurve: parseCurveArray(myCurveRaw),
+      oppCurve: parseCurveArray(oppCurveRaw),
+      myEvents: parseCurveEventsArray(myEventsRaw),
+      oppEvents: parseCurveEventsArray(oppEventsRaw),
+      myAffStats: parseAffStats(myAffRaw),
+      oppAffStats: parseAffStats(oppAffRaw),
       updatedAt: row.updated_at || 0,
     },
     200,

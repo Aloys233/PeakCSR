@@ -64,6 +64,19 @@ type playerSlot struct {
 	authoritative bool
 	lastSelfAt    time.Time
 	lastSeenAt    time.Time
+
+	// 攀爬曲线: 开赛后相对毫秒 + 进度千分比; 仅内存保存, 随对局清理一起释放
+	curve       []curvePoint
+	curveGapMs  int64
+	curveSealed bool
+	events      []curveEvent
+	lastPetPct  int
+	lastDownEvT int64
+	lastPetEvT  int64
+
+	// 本局累计异常状态与昏迷/死亡计数 (新客户端直传优先, 旧客户端由 stamina.st 正增量自动累加兜底)
+	affStats        *AffStatsPayload
+	lastAffSnapshot map[string]int
 }
 
 type liveMatch struct {
@@ -404,8 +417,16 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 		self.biome = p.Biome
 	}
 	self.nadir = self.nadir || p.Nadir
+	prevSelfDeaths := self.deaths
+	prevSelfDown := self.down
+	prevSelfPet := self.lastPetPct
 	if p.Stamina != nil {
 		self.stamina = cloneStamina(p.Stamina)
+		if p.Stamina.Aff != nil {
+			self.lastPetPct = p.Stamina.Aff["pet"]
+		} else {
+			self.lastPetPct = 0
+		}
 	}
 	if p.Inv != nil {
 		self.inv = cloneInv(p.Inv)
@@ -420,11 +441,18 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 	if p.PeakMs > 0 && (self.peakMs == 0 || p.PeakMs < self.peakMs) {
 		self.peakMs = p.PeakMs
 	}
+	updatePlayerAffStats(self, p.AffStats, p.Stamina, prevSelfDown, self.down, self.deaths)
 
 	// 如果对方还没有自行上报（例如旧版客户端），用 oppHint 兜底补全另一侧
+	// hintOpp / hintUsable 记录本次是否真的采纳了对手兜底进度, 供攀爬曲线采样
+	var hintOpp *playerSlot
+	hintUsable := false
+	prevOppDeaths := 0
+	prevOppDown := false
 	if p.OppHint != nil && p.OppHint.SteamID != "" {
 		opp := h.ensurePlayerLocked(m, p.OppHint.SteamID)
 		opp.lastSeenAt = now
+		hintOpp = opp
 		if p.OppHint.Name != "" && opp.fallbackName == "" {
 			opp.fallbackName = p.OppHint.Name
 		}
@@ -432,7 +460,10 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 			opp.fallbackElo = p.OppHint.Elo
 		}
 		oppFreshSelf := opp.authoritative && !opp.lastSelfAt.IsZero() && now.Sub(opp.lastSelfAt) < h.cfg.PlayerOnline
+		hintUsable = !oppFreshSelf
 		if !oppFreshSelf {
+			prevOppDeaths = opp.deaths
+			prevOppDown = opp.down
 			opp.progress = p.OppHint.Progress
 			if p.OppHint.Biome != "" {
 				opp.biome = p.OppHint.Biome
@@ -451,6 +482,7 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 			if len(p.OppHint.Splits) > 0 {
 				opp.splits = mergeSplits(opp.splits, p.OppHint.Splits)
 			}
+			updatePlayerAffStats(opp, nil, opp.stamina, prevOppDown, opp.down, opp.deaths)
 		}
 	} else if p.OpponentSteamID != "" && p.OpponentSteamID != p.SteamID {
 		opp := h.ensurePlayerLocked(m, p.OpponentSteamID)
@@ -470,6 +502,18 @@ func (h *Hub) IngestPush(p *PushPayload) (string, bool) {
 		if m.winnerID == "" {
 			m.winnerID = inferWinner(m.players)
 		}
+	}
+
+	// 攀爬曲线采样与关键事件 (死亡 / 石化 / 倒地): 放在状态推进之后
+	nowMs := now.UnixMilli()
+	recordCurveSample(m, self, nowMs, p.Progress)
+	recordCurveEvents(m, self, nowMs, p.Progress, prevSelfDeaths, prevSelfDown, prevSelfPet)
+	if hintOpp != nil && hintUsable {
+		recordCurveSample(m, hintOpp, nowMs, p.OppHint.Progress)
+		recordCurveEvents(m, hintOpp, nowMs, p.OppHint.Progress, prevOppDeaths, prevOppDown, hintOpp.lastPetPct)
+	}
+	for _, pl := range m.players {
+		sealCurveAtPeak(pl)
 	}
 
 	m.updatedAt = now
@@ -585,6 +629,7 @@ func (h *Hub) buildMatchViewLocked(m *liveMatch, now time.Time) MatchView {
 			Stamina:       cloneStamina(slot.stamina),
 			Inv:           cloneInv(slot.inv),
 			Splits:        cloneSplits(slot.splits),
+			AffStats:      cloneAffStats(slot.affStats),
 			Down:          slot.down,
 			Deaths:        slot.deaths,
 			PeakMs:        slot.peakMs,
@@ -865,6 +910,78 @@ func inferWinner(players map[string]*playerSlot) string {
 		return alive[0]
 	}
 	return ""
+}
+
+// updatePlayerAffStats 更新单名选手本局累计异常值与昏迷/死亡次数:
+//   - 客户端直接上报 incoming 时按各项取单调最大值合并 (高精度高频采集)
+//   - 旧版客户端未上报 incoming 时, 根据 stamina.Aff 正增量与 down 边沿跳变在服务端自动累加兜底
+func updatePlayerAffStats(slot *playerSlot, incoming *AffStatsPayload, stamina *StaminaPayload, prevDown, curDown bool, curDeaths int) {
+	if slot == nil {
+		return
+	}
+	if slot.affStats == nil {
+		slot.affStats = &AffStatsPayload{}
+	}
+	st := slot.affStats
+	if curDeaths > st.Deaths {
+		st.Deaths = clampInt(curDeaths, 0, 999)
+	}
+	if curDown && !prevDown {
+		st.Downs = clampInt(st.Downs+1, 0, 999)
+	}
+
+	if incoming != nil {
+		if incoming.Downs > st.Downs {
+			st.Downs = clampInt(incoming.Downs, 0, 999)
+		}
+		if incoming.Deaths > st.Deaths {
+			st.Deaths = clampInt(incoming.Deaths, 0, 999)
+		}
+		if len(incoming.Aff) > 0 {
+			if st.Aff == nil {
+				st.Aff = make(map[string]int, len(incoming.Aff))
+			}
+			for k, v := range incoming.Aff {
+				if v > st.Aff[k] {
+					st.Aff[k] = clampInt(v, 0, 99999)
+				}
+			}
+		}
+		// 同步刷新最新瞬时快照, 防止后续如果退回无 incoming 包时重复累加
+		if stamina != nil {
+			syncAffSnapshot(slot, stamina.Aff)
+		}
+		return
+	}
+
+	if stamina == nil {
+		return
+	}
+	curMap := stamina.Aff
+	if slot.lastAffSnapshot == nil {
+		slot.lastAffSnapshot = make(map[string]int, len(curMap))
+	}
+	for k, cur := range curMap {
+		prev := slot.lastAffSnapshot[k]
+		if cur > prev {
+			if st.Aff == nil {
+				st.Aff = make(map[string]int, len(curMap))
+			}
+			st.Aff[k] = clampInt(st.Aff[k]+(cur-prev), 0, 99999)
+		}
+	}
+	syncAffSnapshot(slot, curMap)
+}
+
+func syncAffSnapshot(slot *playerSlot, curMap map[string]int) {
+	if slot.lastAffSnapshot == nil {
+		slot.lastAffSnapshot = make(map[string]int, len(curMap))
+	} else {
+		clear(slot.lastAffSnapshot)
+	}
+	for k, v := range curMap {
+		slot.lastAffSnapshot[k] = v
+	}
 }
 
 func buildHintStamina(staminaPct, healthPct int) *StaminaPayload {

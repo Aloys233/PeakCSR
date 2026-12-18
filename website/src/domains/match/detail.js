@@ -8,6 +8,8 @@ import {
 } from "../../core/game.js";
 import { gradePill, mountGradeStars } from "../../core/grade.js";
 import { buildHash } from "../../core/router.js";
+import { buildMatchClimbModel, mountClimbCurve, renderClimbCurveShell } from "../../core/climb-curve.js";
+import { hasAnyAffStats, renderAffStatsSection } from "../../core/status-stats.js";
 
 function splitName(key) {
   const info = biomeByKey(key);
@@ -275,6 +277,45 @@ function renderInfoColumn(meta, detail) {
   </section>`;
 }
 
+function renderAffSlotHtml(meta, detail, { loading = false, error = false } = {}) {
+  if (loading || error || !detail) return "";
+  const leftStats = detail?.myAffStats || null;
+  const rightStats = detail?.oppAffStats || null;
+  if (!hasAnyAffStats(leftStats) && !hasAnyAffStats(rightStats)) return "";
+  return renderAffStatsSection({
+    title: "异常状态统计",
+    leftName: meta?.leftName || "胜方",
+    leftStats,
+    leftRole: meta?.leftLabel || "",
+    rightName: meta?.rightName || "败方",
+    rightStats,
+    rightRole: meta?.rightLabel || ""
+  });
+}
+
+function renderCurveSlotHtml(meta, detail, { loading = false, error = false } = {}) {
+  if (loading) {
+    return `<section class="climb-curve-section" aria-label="攀登曲线">
+      <div class="climb-curve-head"><div class="climb-curve-title-row"><span class="mcard-section-title">攀登曲线</span></div></div>
+      <div class="climb-curve-state" role="status" aria-busy="true">读取攀登曲线中…</div>
+    </section>`;
+  }
+  if (error) {
+    return `<section class="climb-curve-section" aria-label="攀登曲线">
+      <div class="climb-curve-head"><div class="climb-curve-title-row"><span class="mcard-section-title">攀登曲线</span></div></div>
+      <div class="climb-curve-state">攀登曲线暂不可用</div>
+    </section>`;
+  }
+  const model = buildMatchClimbModel(meta, detail);
+  if (!model.hasData) {
+    return `<section class="climb-curve-section" aria-label="攀登曲线">
+      <div class="climb-curve-head"><div class="climb-curve-title-row"><span class="mcard-section-title">攀登曲线</span></div></div>
+      <div class="climb-curve-state">本局暂无足够数据绘制攀登曲线</div>
+    </section>`;
+  }
+  return renderClimbCurveShell({ live: false, reconstructed: model.reconstructed });
+}
+
 function renderDrawerHtml(meta, detail, { loading = false, error = false } = {}) {
   return `<div class="mcard-drawer-inner">
     <div class="mcard-progress-slot">${renderProgressSection(meta, detail)}</div>
@@ -282,6 +323,8 @@ function renderDrawerHtml(meta, detail, { loading = false, error = false } = {})
       <div class="mcard-left-slot">${renderSplitsColumn(meta, detail, "cum", { loading, error })}</div>
       <div class="mcard-right-slot">${renderInfoColumn(meta, detail)}</div>
     </div>
+    <div class="mcard-aff-slot">${renderAffSlotHtml(meta, detail, { loading, error })}</div>
+    <div class="mcard-curve-slot">${renderCurveSlotHtml(meta, detail, { loading, error })}</div>
   </div>`;
 }
 
@@ -407,12 +450,29 @@ export function bindMatchFeed(container, metaByKey, { autoExpandKey = "" } = {})
     if (!needsLoad) return;
 
     const applyDetail = (detail, error = false) => {
+      if (card._curveCtrl) {
+        card._curveCtrl.destroy();
+        card._curveCtrl = null;
+      }
       const progressSlot = clip.querySelector(".mcard-progress-slot");
       const leftSlot = clip.querySelector(".mcard-left-slot");
       const rightSlot = clip.querySelector(".mcard-right-slot");
+      const affSlot = clip.querySelector(".mcard-aff-slot");
+      const curveSlot = clip.querySelector(".mcard-curve-slot");
       if (progressSlot) progressSlot.innerHTML = renderProgressSection(meta, detail);
       if (leftSlot) leftSlot.innerHTML = renderSplitsColumn(meta, detail, "cum", { error });
       if (rightSlot) rightSlot.innerHTML = renderInfoColumn(meta, detail);
+      if (affSlot) affSlot.innerHTML = renderAffSlotHtml(meta, detail, { error });
+      if (curveSlot) {
+        curveSlot.innerHTML = renderCurveSlotHtml(meta, detail, { error });
+        if (!error) {
+          const model = buildMatchClimbModel(meta, detail);
+          const section = curveSlot.querySelector(".climb-curve-section");
+          if (model.hasData && section) {
+            card._curveCtrl = mountClimbCurve(section, model);
+          }
+        }
+      }
       mountGradeStars(clip);
       bindDrawerActions(clip);
       if (!error) bindSplitModeToggle(clip, meta, detail);

@@ -45,6 +45,13 @@ namespace PeakCSR
             // 随战报落盘的分段快照 (老队列文件缺省为 null, 向后兼容)
             public List<CloudSplitDto> MySplits;
             public List<CloudSplitDto> OppSplits;
+            // 攀爬曲线快照 (老队列文件缺省为 null, 向后兼容)
+            public long[][] MyCurve;
+            public long[][] OppCurve;
+            public List<ClimbCurveEvent> MyEvents;
+            public List<ClimbCurveEvent> OppEvents;
+            public AffStatsDto MyAffStats;
+            public AffStatsDto OppAffStats;
             public int Attempts;
         }
 

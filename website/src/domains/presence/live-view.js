@@ -7,32 +7,42 @@ import {
 import { renderSegmentedBar } from "../match/detail.js";
 import { gradePill } from "../../core/grade.js";
 import { renderItemSlotHtml } from "../../core/items.js";
+import { buildLiveClimbModel, mountClimbCurve, renderClimbCurveShell } from "../../core/climb-curve.js";
+import {
+  AFFLICTION_DEFS,
+  DOWN_STATUS_ICON,
+  EXTRA_STAMINA_ICON,
+  PETRIFY_STATUS_ICON,
+  renderAffStatsSection,
+  renderDeadIcon,
+  renderStatusMask
+} from "../../core/status-stats.js";
 
-// PEAK 游戏本体真实序列化色卡 (PEAK_Data/level4 + resources.assets CharacterAfflictions.STATUSTYPE 0..14)
-const AFFLICTION_DEFS = [
-  { key: "inj", name: "受伤", color: "#FF5300", shadow: "#A50F00", icon: "./assets/status/Injury.png" },
-  { key: "hun", name: "饥饿", color: "#FFBD16", shadow: "#A47700", icon: "./assets/status/Hunger.png" },
-  { key: "cld", name: "寒冷", color: "#00BCFF", shadow: "#0061BF", icon: "./assets/status/Cold.png" },
-  { key: "poi", name: "中毒", color: "#A139FF", shadow: "#76009D", icon: "./assets/status/Poison.png" },
-  { key: "crab", name: "螃蟹", color: "#E13542", shadow: "#98001A", icon: "./assets/status/Crab.png" },
-  { key: "cur", name: "诅咒", color: "#1B0043", shadow: "#635660", dark: true, icon: "./assets/status/Curse.png" },
-  { key: "drw", name: "困倦", color: "#FF5CA4", shadow: "#C531A1", icon: "./assets/status/Drowsy.png" },
-  { key: "wt", name: "负重", color: "#A65A1C", shadow: "#7B3A1F", icon: "./assets/status/Weight.png" },
-  { key: "hot", name: "高温", color: "#C80918", shadow: "#970021", icon: "./assets/status/Hot.png" },
-  { key: "thn", name: "荆棘", color: "#768E00", shadow: "#5F7135", icon: "./assets/status/Thorns.png" },
-  { key: "spr", name: "孢子", color: "#A65C63", shadow: "#7D4C72", icon: "./assets/status/Spores.png" },
-  { key: "web", name: "蛛网", color: "#E6E6E7", shadow: "#848484", icon: "./assets/status/Web.png" },
-  { key: "arr", name: "箭伤", color: "#D1A072", shadow: "#B27747", icon: "./assets/status/Arrow.png" },
-  { key: "pet", name: "石化", color: "#858CAB", shadow: "#171852", icon: "./assets/status/Petrify.png" },
-  { key: "fly", name: "捕蝇草", color: "#187B32", shadow: "#0A4F31", icon: "./assets/status/FlyTrap.png" }
-];
-
-const EXTRA_STAMINA_ICON = "./assets/status/Stamina.png";
-
-function renderStatusMask(iconUrl, className = "live-aff-ico") {
-  const safe = esc(iconUrl);
-  return `<i class="${className}" style="-webkit-mask-image:url('${safe}');mask-image:url('${safe}')" aria-hidden="true"></i>`;
+function buildPlayerStatusPills(match, player, isWinner) {
+  const pills = [];
+  if (isWinner) {
+    pills.push(`<span class="live-pstate is-win">胜者</span>`);
+  }
+  if (Number(player.peakMs) > 0) {
+    pills.push(`<span class="live-pstate is-peak mono">已登顶 ${esc(clockMs(player.peakMs))}</span>`);
+  } else if (Number(player.deaths) > 0) {
+    pills.push(`<span class="live-pstate is-dead">${renderDeadIcon("live-pstate-img")}<span>阵亡 ×${integer(player.deaths)}</span></span>`);
+  } else if (player.down) {
+    pills.push(`<span class="live-pstate is-down">${renderStatusMask(DOWN_STATUS_ICON, "live-pstate-ico")}<span>倒地</span></span>`);
+  }
+  const petVal = integer(player?.stamina?.st?.pet);
+  if (petVal >= 100 && integer(player.deaths) <= 0 && integer(player.peakMs) <= 0) {
+    pills.push(`<span class="live-pstate is-petrify">${renderStatusMask(PETRIFY_STATUS_ICON, "live-pstate-ico")}<span>已石化</span></span>`);
+  }
+  if (player.nadir) {
+    pills.push(`<span class="live-pstate is-nadir">天底</span>`);
+  }
+  if (player.online === false && match.state !== "finished") {
+    pills.push(`<span class="live-pstate is-offline">信号弱</span>`);
+  }
+  return pills;
 }
+
 
 export const LIVE_FILTERS = [
   { key: "all", label: "全部" },
@@ -245,24 +255,7 @@ function renderPlayerPanel(match, player, sideIndex, stakeDelta, segments) {
   const tier = tierInfo(player.tier);
   const biome = biomeByKey(player.biome);
   const progress = Math.min(1, Math.max(0, Number(player.progress) || 0));
-  const statusPills = [];
-
-  if (isWinner) {
-    statusPills.push(`<span class="live-pstate is-win">胜者</span>`);
-  }
-  if (Number(player.peakMs) > 0) {
-    statusPills.push(`<span class="live-pstate is-peak mono">已登顶 ${esc(clockMs(player.peakMs))}</span>`);
-  } else if (Number(player.deaths) > 0) {
-    statusPills.push(`<span class="live-pstate is-dead">阵亡 ×${integer(player.deaths)}</span>`);
-  } else if (player.down) {
-    statusPills.push(`<span class="live-pstate is-down">倒地</span>`);
-  }
-  if (player.nadir) {
-    statusPills.push(`<span class="live-pstate is-nadir">天底</span>`);
-  }
-  if (player.online === false && match.state !== "finished") {
-    statusPills.push(`<span class="live-pstate is-offline">信号弱</span>`);
-  }
+  const statusPills = buildPlayerStatusPills(match, player, isWinner);
 
   const biomeBadge = biome
     ? `<span class="live-biome-pill" style="--b-c:${biome.hex}" data-tip="当前已达群系 · ${esc(biome.name)}"><i aria-hidden="true"></i>${esc(biome.name)}</span>`
@@ -365,7 +358,32 @@ function renderLiveSplitsDrawer(match, pA, pB) {
   </div>`;
 }
 
-export function renderLiveMatchCard(match, { serverNow = Date.now(), expanded = false } = {}) {
+function resolveLivePlayerAffStats(player, affBySteamId) {
+  const sid = String(player?.steamId || "");
+  const cached = sid && affBySteamId instanceof Map ? affBySteamId.get(sid) : null;
+  if (player?.affStats && typeof player.affStats === "object") {
+    return player.affStats;
+  }
+  if (cached) return cached;
+  return {
+    downs: player?.down ? 1 : 0,
+    deaths: Math.max(0, integer(player?.deaths)),
+    aff: player?.stamina?.st && typeof player.stamina.st === "object" ? player.stamina.st : {}
+  };
+}
+
+function renderLiveAffDrawer(pA, pB, affBySteamId) {
+  return renderAffStatsSection({
+    title: "本局累计异常状态",
+    leftName: pA?.name || "选手 A",
+    leftStats: resolveLivePlayerAffStats(pA, affBySteamId),
+    rightName: pB?.name || "选手 B",
+    rightStats: resolveLivePlayerAffStats(pB, affBySteamId),
+    compact: true
+  });
+}
+
+export function renderLiveMatchCard(match, { serverNow = Date.now(), expanded = false, affBySteamId = null } = {}) {
   const players = Array.isArray(match.players) ? match.players : [];
   const pA = players[0] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
   const pB = players[1] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
@@ -413,13 +431,15 @@ export function renderLiveMatchCard(match, { serverNow = Date.now(), expanded = 
     </div>
     <footer class="live-card-foot">
       <button type="button" class="live-splits-toggle" data-live-toggle="${esc(match.id)}" aria-expanded="${expanded ? "true" : "false"}">
-        <span>${splitCount > 0 ? `实时篝火分段 (${splitCount} 段)` : "实时篝火分段"}</span>
+        <span>${splitCount > 0 ? `攀登曲线 · ${splitCount} 段篝火` : "攀登曲线与分段"}</span>
         <span class="live-toggle-chevron" aria-hidden="true">${icon("chevron")}</span>
       </button>
       ${match.state === "finished" ? `<a class="text-link live-to-matches" href="#/matches">去战报页看完整结算 ${icon("arrow")}</a>` : ""}
     </footer>
     <div class="live-splits-drawer"${expanded ? "" : " hidden"}>
-      ${renderLiveSplitsDrawer(match, pA, pB)}
+      <div class="live-curve-slot">${renderClimbCurveShell({ live: match.state !== "finished", compact: true })}</div>
+      <div class="live-aff-slot">${renderLiveAffDrawer(pA, pB, affBySteamId)}</div>
+      <div class="live-splits-slot">${renderLiveSplitsDrawer(match, pA, pB)}</div>
     </div>
   </article>`;
 }
@@ -428,6 +448,7 @@ export function renderLiveSection({
   status = "connecting",
   pauseReason = "",
   matches = [],
+  affStats = null,
   filter = "all",
   expandedIds = new Set(),
   serverNow = Date.now()
@@ -468,7 +489,7 @@ export function renderLiveSection({
           <h2 id="live-fire-title">实时对局</h2>
           <span class="live-count-pill mono${activeCount === 0 ? " is-zero" : ""}" data-live-count>${activeCount} 场激战中</span>
         </div>
-        <p>无需输入房间码，公开直击全服正在进行的 1v1 同步竞速——实时同步攀爬进度、体力异常条、手持与背包物品栏及篝火分段。</p>
+        <p>无需输入房间码，公开直击全服正在进行的 1v1 同步竞速——实时同步攀登曲线、攀爬进度、体力异常条、手持与背包物品栏及篝火分段。</p>
       </div>
       <div class="live-fire-status" data-live-status>
         ${renderStatusInner(status, pauseReason)}
@@ -478,7 +499,7 @@ export function renderLiveSection({
     <div class="live-fire-toolbar">
       <div class="pill-group" role="group" aria-label="按赛制筛选实时对局">${filterHtml}</div>
     </div>
-    <div class="live-fire-body" data-live-body>${renderLiveBodyHtml(all, visible, status, expandedIds, serverNow)}</div>
+    <div class="live-fire-body" data-live-body>${renderLiveBodyHtml(all, visible, status, expandedIds, serverNow, affStats)}</div>
   </section>`;
 }
 
@@ -496,11 +517,12 @@ function renderStatusInner(status, pauseReason) {
   return `${statusHtml}${pauseReason ? `<small class="live-pause-note">${esc(pauseReason)}</small>` : ""}`;
 }
 
-function renderLiveBodyHtml(all, visible, status, expandedIds, serverNow) {
+function renderLiveBodyHtml(all, visible, status, expandedIds, serverNow, affStats = null) {
   if (visible.length) {
     return `<div class="live-card-list" data-live-list>${visible.map((m) => renderLiveMatchCard(m, {
       serverNow,
-      expanded: expandedIds.has(m.id)
+      expanded: expandedIds.has(m.id),
+      affBySteamId: affStats instanceof Map ? affStats.get(m.id) : null
     })).join("")}</div>`;
   }
   if (all.length > 0) {
@@ -571,13 +593,7 @@ function patchPlayerPanel(el, match, player, stakeDelta, segments) {
 
   const pstatesEl = el.querySelector(".live-pstates");
   if (pstatesEl) {
-    const pills = [];
-    if (isWinner) pills.push(`<span class="live-pstate is-win">胜者</span>`);
-    if (Number(player.peakMs) > 0) pills.push(`<span class="live-pstate is-peak mono">已登顶 ${esc(clockMs(player.peakMs))}</span>`);
-    else if (Number(player.deaths) > 0) pills.push(`<span class="live-pstate is-dead">阵亡 ×${integer(player.deaths)}</span>`);
-    else if (player.down) pills.push(`<span class="live-pstate is-down">倒地</span>`);
-    if (player.nadir) pills.push(`<span class="live-pstate is-nadir">天底</span>`);
-    if (player.online === false && match.state !== "finished") pills.push(`<span class="live-pstate is-offline">信号弱</span>`);
+    const pills = buildPlayerStatusPills(match, player, isWinner);
     const nextHtml = pills.join("");
     if (pstatesEl.dataset.sig !== nextHtml) {
       pstatesEl.dataset.sig = nextHtml;
@@ -610,7 +626,34 @@ function patchPlayerPanel(el, match, player, stakeDelta, segments) {
   }
 }
 
-function patchMatchCard(card, match, serverNow) {
+function destroyCardCurve(card) {
+  if (card && card._liveCurveCtrl) {
+    card._liveCurveCtrl.destroy();
+    card._liveCurveCtrl = null;
+  }
+}
+
+export function destroyLiveCurves(root) {
+  if (!root) return;
+  root.querySelectorAll(".live-card").forEach((card) => destroyCardCurve(card));
+}
+
+function syncCardCurve(card, match, segments, curveBySteamId, eventsBySteamId, serverNow, expanded) {
+  if (!card || !expanded) return;
+  const slot = card.querySelector(".live-curve-slot");
+  if (!slot) return;
+  const model = buildLiveClimbModel(match, segments, curveBySteamId, serverNow, eventsBySteamId);
+  if (card._liveCurveCtrl) {
+    card._liveCurveCtrl.update(model);
+  } else {
+    const section = slot.querySelector(".climb-curve-section");
+    if (section) {
+      card._liveCurveCtrl = mountClimbCurve(section, model);
+    }
+  }
+}
+
+function patchMatchCard(card, match, serverNow, { expanded = false, curveBySteamId = null, eventsBySteamId = null, affBySteamId = null } = {}) {
   const players = Array.isArray(match.players) ? match.players : [];
   const pA = players[0] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
   const pB = players[1] || { steamId: "", name: "等待对手", elo: 1000, progress: 0 };
@@ -678,15 +721,34 @@ function patchMatchCard(card, match, serverNow) {
   );
   const toggleLabel = card.querySelector(".live-splits-toggle > span:first-child");
   if (toggleLabel) {
-    toggleLabel.textContent = splitCount > 0 ? `实时篝火分段 (${splitCount} 段)` : "实时篝火分段";
+    toggleLabel.textContent = splitCount > 0 ? `攀登曲线 · ${splitCount} 段篝火` : "攀登曲线与分段";
   }
   const drawer = card.querySelector(".live-splits-drawer");
   if (drawer) {
-    const splitSig = JSON.stringify([pA.splits || [], pB.splits || []]);
-    if (drawer.dataset.sig !== splitSig) {
-      drawer.dataset.sig = splitSig;
-      drawer.innerHTML = renderLiveSplitsDrawer(match, pA, pB);
+    card.classList.toggle("is-open", Boolean(expanded));
+    drawer.hidden = !expanded;
+    const toggleBtn = card.querySelector(".live-splits-toggle");
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+
+    const affSlot = drawer.querySelector(".live-aff-slot");
+    if (affSlot) {
+      const sA = resolveLivePlayerAffStats(pA, affBySteamId);
+      const sB = resolveLivePlayerAffStats(pB, affBySteamId);
+      const affSig = JSON.stringify([pA.name || "", sA, pB.name || "", sB]);
+      if (affSlot.dataset.sig !== affSig) {
+        affSlot.dataset.sig = affSig;
+        affSlot.innerHTML = renderLiveAffDrawer(pA, pB, affBySteamId);
+      }
     }
+    const splitsSlot = drawer.querySelector(".live-splits-slot");
+    if (splitsSlot) {
+      const splitSig = JSON.stringify([pA.splits || [], pB.splits || []]);
+      if (splitsSlot.dataset.sig !== splitSig) {
+        splitsSlot.dataset.sig = splitSig;
+        splitsSlot.innerHTML = renderLiveSplitsDrawer(match, pA, pB);
+      }
+    }
+    syncCardCurve(card, match, segments, curveBySteamId, eventsBySteamId, serverNow, expanded);
   }
 }
 
@@ -695,6 +757,9 @@ export function patchLiveSection(slot, {
   status = "connecting",
   pauseReason = "",
   matches = [],
+  curves = null,
+  curveEvents = null,
+  affStats = null,
   filter = "all",
   expandedIds = new Set(),
   serverNow = Date.now(),
@@ -704,7 +769,17 @@ export function patchLiveSection(slot, {
   if (!slot) return;
   const sheet = slot.querySelector(".live-fire-sheet");
   if (!sheet) {
-    slot.innerHTML = renderLiveSection({ status, pauseReason, matches, filter, expandedIds, serverNow });
+    slot.innerHTML = renderLiveSection({ status, pauseReason, matches, affStats, filter, expandedIds, serverNow });
+    const visibleInit = filterLiveMatches(matches, filter);
+    visibleInit.forEach((match) => {
+      if (!expandedIds.has(match.id)) return;
+      const card = slot.querySelector(`.live-card[data-live-id="${CSS.escape(match.id)}"]`);
+      if (!card) return;
+      const segments = resolveLiveSegments(match);
+      const curveBySteamId = curves instanceof Map ? curves.get(match.id) : null;
+      const eventsBySteamId = curveEvents instanceof Map ? curveEvents.get(match.id) : null;
+      syncCardCurve(card, match, segments, curveBySteamId, eventsBySteamId, serverNow, true);
+    });
     if (typeof onBindShell === "function") onBindShell(slot);
     if (typeof onNewCards === "function") onNewCards(slot);
     return;
@@ -740,6 +815,7 @@ export function patchLiveSection(slot, {
   if (!visible.length) {
     const emptyKey = `empty|${all.length > 0}|${status}`;
     if (bodyEl.dataset.emptySig !== emptyKey) {
+      destroyLiveCurves(bodyEl);
       bodyEl.dataset.emptySig = emptyKey;
       bodyEl.innerHTML = renderLiveBodyHtml(all, visible, status, expandedIds, serverNow);
     }
@@ -760,38 +836,52 @@ export function patchLiveSection(slot, {
 
   const keepIds = new Set(visible.map((m) => m.id));
   for (const [id, node] of existing.entries()) {
-    if (!keepIds.has(id)) node.remove();
+    if (!keepIds.has(id)) {
+      destroyCardCurve(node);
+      node.remove();
+    }
   }
 
   let addedNew = false;
   visible.forEach((match, idx) => {
+    const isExpanded = expandedIds.has(match.id);
+    const curveBySteamId = curves instanceof Map ? curves.get(match.id) : null;
+    const eventsBySteamId = curveEvents instanceof Map ? curveEvents.get(match.id) : null;
+    const affBySteamId = affStats instanceof Map ? affStats.get(match.id) : null;
     let card = existing.get(match.id);
     if (card) {
       // 如果对手从等待变为已就位，重建单张卡片一次以同步完整名称/链接
       const players = Array.isArray(match.players) ? match.players : [];
       const rosterSig = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
       if (card.dataset.rosterSig && card.dataset.rosterSig !== rosterSig) {
+        destroyCardCurve(card);
         const tmp = document.createElement("div");
-        tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: expandedIds.has(match.id) });
+        tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: isExpanded, affBySteamId });
         const fresh = tmp.firstElementChild;
         if (fresh) {
           fresh.dataset.rosterSig = rosterSig;
           card.replaceWith(fresh);
           card = fresh;
+          if (isExpanded) {
+            syncCardCurve(card, match, resolveLiveSegments(match), curveBySteamId, eventsBySteamId, serverNow, true);
+          }
           addedNew = true;
         }
       } else {
         card.dataset.rosterSig = rosterSig;
-        patchMatchCard(card, match, serverNow);
+        patchMatchCard(card, match, serverNow, { expanded: isExpanded, curveBySteamId, eventsBySteamId, affBySteamId });
       }
     } else {
       const tmp = document.createElement("div");
-      tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: expandedIds.has(match.id) });
+      tmp.innerHTML = renderLiveMatchCard(match, { serverNow, expanded: isExpanded, affBySteamId });
       card = tmp.firstElementChild;
       if (card) {
         const players = Array.isArray(match.players) ? match.players : [];
         card.dataset.rosterSig = players.map((p) => `${p.steamId}:${p.name}:${p.elo}:${p.country || ""}:${p.streak || 0}`).join("|");
         listEl.appendChild(card);
+        if (isExpanded) {
+          syncCardCurve(card, match, resolveLiveSegments(match), curveBySteamId, eventsBySteamId, serverNow, true);
+        }
         addedNew = true;
       }
     }

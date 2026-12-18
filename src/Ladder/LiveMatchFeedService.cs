@@ -33,6 +33,7 @@ namespace PeakCSR
         private float _inFlightStartedAt = -1f;
         private float _nextPushAt;
         private float _lastSentAt = -999f;
+        private float _nextAffSampleAt;
         private int _consecutiveFailures;
 
         // 上次上报的状态指纹: 变化时立刻触发 0 延迟补推 (受 MinEventPushIntervalSeconds 防抖)
@@ -139,7 +140,31 @@ namespace PeakCSR
                 return;
             }
 
+            // 每 ~0.5s 采样一次本机浮点异常增量与昏迷次数 (比 2.5s 网络推送更精准, 避免漏掉短暂异常跳升)
+            if ((phase == "running" || phase == "finishing") && now >= _nextAffSampleAt)
+            {
+                _nextAffSampleAt = now + 0.5f;
+                SampleSelfAfflictionStats(s);
+            }
+
             LiveTelemetrySnapshot snap = CaptureTelemetry(s, mySteamId, phase);
+            if (phase == "running" || phase == "finishing")
+            {
+                long elapsedMs = s.WallClockElapsedMs();
+                if (elapsedMs > 0L)
+                {
+                    if (snap.Down && s.SelfDeaths == 0)
+                    {
+                        s.Curves.RecordSelfEvent("down", elapsedMs, snap.Progress);
+                    }
+                    JObject stObj = snap.StaminaJson != null ? snap.StaminaJson["st"] as JObject : null;
+                    int petPct = stObj != null && stObj["pet"] != null ? stObj["pet"].Value<int>() : 0;
+                    if (petPct >= 25)
+                    {
+                        s.Curves.RecordSelfEvent("petrify", elapsedMs, snap.Progress);
+                    }
+                }
+            }
             int progBucket = Mathf.RoundToInt(snap.Progress * 200f); // 每 0.5% 进度变动感知一次
 
             bool importantChanged =
@@ -360,6 +385,25 @@ namespace PeakCSR
             if (snap.StaminaJson != null) root["stamina"] = snap.StaminaJson;
             if (snap.InvJson != null) root["inv"] = snap.InvJson;
             if (snap.SplitsJson != null && snap.SplitsJson.Count > 0) root["splits"] = snap.SplitsJson;
+            AffStatsDto affStats = s.AffStats != null ? s.AffStats.ExportSelf() : null;
+            if (affStats != null)
+            {
+                JObject affJson = new JObject
+                {
+                    ["downs"] = affStats.Downs,
+                    ["deaths"] = affStats.Deaths
+                };
+                if (affStats.Aff != null && affStats.Aff.Count > 0)
+                {
+                    JObject map = new JObject();
+                    foreach (KeyValuePair<string, int> kv in affStats.Aff)
+                    {
+                        if (kv.Value > 0) map[kv.Key] = kv.Value;
+                    }
+                    if (map.Count > 0) affJson["aff"] = map;
+                }
+                root["affStats"] = affJson;
+            }
 
             if (phase == "finished")
             {
@@ -447,6 +491,22 @@ namespace PeakCSR
             public JObject InvJson;
             public JArray SplitsJson;
             public string EventSignature;
+        }
+
+        private static void SampleSelfAfflictionStats(MatchSession s)
+        {
+            if (s == null || s.AffStats == null) return;
+            try
+            {
+                Character local = Character.localCharacter;
+                if (local == null) return;
+                bool passedOut = LocalCharacterReader.IsPassedOut(local);
+                Dictionary<string, float> raw = LocalCharacterReader.ReadRawStatuses(local);
+                s.AffStats.ObserveSelf(raw, passedOut, s.SelfDeaths);
+            }
+            catch
+            {
+            }
         }
 
         private static LiveTelemetrySnapshot CaptureTelemetry(MatchSession s, string mySteamId, string phase)
@@ -645,6 +705,49 @@ namespace PeakCSR
                 {
                 }
                 return false;
+            }
+
+            public static bool IsPassedOut(Character c)
+            {
+                try
+                {
+                    EnsureProbed(c);
+                    if (c == null || c.data == null) return false;
+                    if (_fDead != null && Convert.ToBoolean(_fDead.GetValue(c.data))) return false;
+                    return _fPassedOut != null && Convert.ToBoolean(_fPassedOut.GetValue(c.data));
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            public static Dictionary<string, float> ReadRawStatuses(Character c)
+            {
+                try
+                {
+                    EnsureProbed(c);
+                    if (c == null || c.refs == null || _fAfflictions == null || _fCurrentStatuses == null) return null;
+                    object aff = _fAfflictions.GetValue(c.refs);
+                    float[] statuses = aff != null ? _fCurrentStatuses.GetValue(aff) as float[] : null;
+                    if (statuses == null || statuses.Length == 0) return null;
+                    Dictionary<string, float> res = new Dictionary<string, float>(StringComparer.Ordinal);
+                    for (int i = 0; i < statuses.Length; i++)
+                    {
+                        float v = Mathf.Clamp01(statuses[i]);
+                        if (v <= 0f) continue;
+                        string key = MapStatusKey(i);
+                        if (string.IsNullOrEmpty(key)) continue;
+                        float prev;
+                        res.TryGetValue(key, out prev);
+                        res[key] = Mathf.Clamp01(prev + v);
+                    }
+                    return res;
+                }
+                catch
+                {
+                    return null;
+                }
             }
 
             public static JObject ReadStamina(Character c, out string sig)

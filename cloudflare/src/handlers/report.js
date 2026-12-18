@@ -8,6 +8,12 @@ import {
   sanitizeEndReason,
   pickBetterEndReason,
   sanitizeSegmentWeightsJson,
+  sanitizeCurveJson,
+  pickBetterCurve,
+  sanitizeCurveEventsJson,
+  pickBetterCurveEvents,
+  sanitizeAffStatsJson,
+  pickBetterAffStats,
 } from "../lib/splits.js";
 import { clampSeedElo } from "../domain/rating.js";
 import { sanitizePlayerName } from "../domain/nickname.js";
@@ -322,6 +328,116 @@ async function mergeLateSplits(env, key, settledRow, reporterId, mySplitsJson, m
   }
 }
 
+// 攀爬曲线落库: 与分段同口径, "更完整的覆盖更短的", 写入失败绝不影响结算
+async function upsertMatchCurves(
+  env,
+  key,
+  incomingWinnerJson,
+  incomingLoserJson,
+  now,
+  incomingWinnerEventsJson = "",
+  incomingLoserEventsJson = "",
+  incomingWinnerAffJson = "",
+  incomingLoserAffJson = "",
+) {
+  if (
+    !incomingWinnerJson &&
+    !incomingLoserJson &&
+    !incomingWinnerEventsJson &&
+    !incomingLoserEventsJson &&
+    !incomingWinnerAffJson &&
+    !incomingLoserAffJson
+  ) {
+    return;
+  }
+  try {
+    const existing = await env.DB.prepare(
+      "SELECT winner_curve, loser_curve, winner_events, loser_events, winner_aff_stats, loser_aff_stats FROM match_curves WHERE match_key = ?",
+    )
+      .bind(key)
+      .first();
+    const curWinner = existing ? String(existing.winner_curve || "") : "";
+    const curLoser = existing ? String(existing.loser_curve || "") : "";
+    const curWEv = existing ? String(existing.winner_events || "") : "";
+    const curLEv = existing ? String(existing.loser_events || "") : "";
+    const curWAff = existing ? String(existing.winner_aff_stats || "") : "";
+    const curLAff = existing ? String(existing.loser_aff_stats || "") : "";
+    const nextWinner = pickBetterCurve(curWinner, incomingWinnerJson);
+    const nextLoser = pickBetterCurve(curLoser, incomingLoserJson);
+    const nextWEv = pickBetterCurveEvents(curWEv, incomingWinnerEventsJson);
+    const nextLEv = pickBetterCurveEvents(curLEv, incomingLoserEventsJson);
+    const nextWAff = pickBetterAffStats(curWAff, incomingWinnerAffJson);
+    const nextLAff = pickBetterAffStats(curLAff, incomingLoserAffJson);
+    if (
+      existing &&
+      nextWinner === curWinner &&
+      nextLoser === curLoser &&
+      nextWEv === curWEv &&
+      nextLEv === curLEv &&
+      nextWAff === curWAff &&
+      nextLAff === curLAff
+    ) {
+      return;
+    }
+    await env.DB.prepare(
+      `INSERT INTO match_curves (match_key, winner_curve, loser_curve, winner_events, loser_events, winner_aff_stats, loser_aff_stats, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(match_key) DO UPDATE SET
+         winner_curve = excluded.winner_curve,
+         loser_curve = excluded.loser_curve,
+         winner_events = excluded.winner_events,
+         loser_events = excluded.loser_events,
+         winner_aff_stats = excluded.winner_aff_stats,
+         loser_aff_stats = excluded.loser_aff_stats,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(key, nextWinner, nextLoser, nextWEv, nextLEv, nextWAff, nextLAff, now)
+      .run();
+  } catch (e) {
+    console.warn(`[report] 攀爬曲线落库失败 key=${key}: ${e && e.message ? e.message : e}`);
+  }
+}
+
+// 后到上报者的曲线/事件/异常统计补写 (本人实报优先于对手观测兜底)
+async function mergeLateCurves(
+  env,
+  key,
+  settledRow,
+  reporterId,
+  myCurveJson,
+  myObservedOppCurveJson,
+  now,
+  myEventsJson = "",
+  myObservedOppEventsJson = "",
+  myAffJson = "",
+  myObservedOppAffJson = "",
+) {
+  if (
+    !myCurveJson &&
+    !myObservedOppCurveJson &&
+    !myEventsJson &&
+    !myObservedOppEventsJson &&
+    !myAffJson &&
+    !myObservedOppAffJson
+  ) {
+    return;
+  }
+  const iAmWinner = settledRow.winner_steam_id === reporterId;
+  const iAmLoser = settledRow.loser_steam_id === reporterId;
+  if (!iAmWinner && !iAmLoser) return;
+  await upsertMatchCurves(
+    env,
+    key,
+    iAmWinner ? myCurveJson : myObservedOppCurveJson,
+    iAmLoser ? myCurveJson : myObservedOppCurveJson,
+    now,
+    iAmWinner ? myEventsJson : myObservedOppEventsJson,
+    iAmLoser ? myEventsJson : myObservedOppEventsJson,
+    iAmWinner ? myAffJson : myObservedOppAffJson,
+    iAmLoser ? myAffJson : myObservedOppAffJson,
+  );
+}
+
 // 后到上报者的赛局元数据补写 (宝石类型 / 群系代码 / 锚点链权重 / 败方精确结束原因)
 async function mergeLateMatchMeta(
   env,
@@ -424,6 +540,13 @@ export async function handleMatchReport(body, env) {
   // 服务端只做长度与元素类型钳制, 不参与签名 —— 分段不影响 ELO, 伪造没有收益
   const mySplitsJson = sanitizeSplitsJson(body.mySplits, { fromPeer: false });
   const myObservedOppSplitsJson = sanitizeSplitsJson(body.oppSplits, { fromPeer: true });
+  // 攀爬曲线 (可选): myCurve 为本人实报, oppCurve 为赛中观测到的对手曲线兜底; 同样不参与签名
+  const myCurveJson = sanitizeCurveJson(body.myCurve);
+  const myObservedOppCurveJson = sanitizeCurveJson(body.oppCurve);
+  const myEventsJson = sanitizeCurveEventsJson(body.myEvents);
+  const myObservedOppEventsJson = sanitizeCurveEventsJson(body.oppEvents);
+  const myAffStatsJson = sanitizeAffStatsJson(body.myAffStats, { fromPeer: false });
+  const myObservedOppAffStatsJson = sanitizeAffStatsJson(body.oppAffStats, { fromPeer: true });
 
   // RANKED 完整性摘要 (可选, 不参与签名)
   // 可疑结论由云端独立重算, 不采信客户端自报的 suspicious/blocking
@@ -462,6 +585,7 @@ export async function handleMatchReport(body, env) {
 
   if (existingSettled) {
     await mergeLateSplits(env, key, existingSettled, reporterId, mySplitsJson, myObservedOppSplitsJson, now0());
+    await mergeLateCurves(env, key, existingSettled, reporterId, myCurveJson, myObservedOppCurveJson, now0(), myEventsJson, myObservedOppEventsJson, myAffStatsJson, myObservedOppAffStatsJson);
     await mergeLateMatchMeta(env, key, existingSettled, reporterId, seedType, biomeCode, endReason, segmentWeightsJson);
 
     // 迟到的漏洞证据: 本局已按正常胜负结算, 无法再自动作废
@@ -547,8 +671,8 @@ export async function handleMatchReport(body, env) {
       seed, level_index, ascent, format, playstyle, route, seed_type, biome_code, end_reason, segment_weights,
       duration_ms, signature,
       reporter_progress, opponent_progress, reporter_entered_nadir, opponent_entered_nadir,
-      reporter_splits, opponent_splits, is_void, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      reporter_splits, opponent_splits, reporter_curve, opponent_curve, reporter_events, opponent_events, reporter_aff_stats, opponent_aff_stats, is_void, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(invite_code, reporter_steam_id, seed) DO UPDATE SET
        opponent_steam_id = excluded.opponent_steam_id,
        reporter_name = excluded.reporter_name,
@@ -575,6 +699,18 @@ export async function handleMatchReport(body, env) {
                               THEN excluded.reporter_splits ELSE match_reports.reporter_splits END,
        opponent_splits = CASE WHEN length(excluded.opponent_splits) > length(match_reports.opponent_splits)
                               THEN excluded.opponent_splits ELSE match_reports.opponent_splits END,
+       reporter_curve = CASE WHEN length(excluded.reporter_curve) > length(match_reports.reporter_curve)
+                             THEN excluded.reporter_curve ELSE match_reports.reporter_curve END,
+       opponent_curve = CASE WHEN length(excluded.opponent_curve) > length(match_reports.opponent_curve)
+                             THEN excluded.opponent_curve ELSE match_reports.opponent_curve END,
+       reporter_events = CASE WHEN length(excluded.reporter_events) > length(match_reports.reporter_events)
+                              THEN excluded.reporter_events ELSE match_reports.reporter_events END,
+       opponent_events = CASE WHEN length(excluded.opponent_events) > length(match_reports.opponent_events)
+                              THEN excluded.opponent_events ELSE match_reports.opponent_events END,
+       reporter_aff_stats = CASE WHEN length(excluded.reporter_aff_stats) > length(match_reports.reporter_aff_stats)
+                                 THEN excluded.reporter_aff_stats ELSE match_reports.reporter_aff_stats END,
+       opponent_aff_stats = CASE WHEN length(excluded.opponent_aff_stats) > length(match_reports.opponent_aff_stats)
+                                 THEN excluded.opponent_aff_stats ELSE match_reports.opponent_aff_stats END,
        is_void = excluded.is_void`,
   )
     .bind(
@@ -602,6 +738,12 @@ export async function handleMatchReport(body, env) {
       opponentEnteredNadir ? 1 : 0,
       mySplitsJson || "",
       myObservedOppSplitsJson || "",
+      myCurveJson || "",
+      myObservedOppCurveJson || "",
+      myEventsJson || "",
+      myObservedOppEventsJson || "",
+      myAffStatsJson || "",
+      myObservedOppAffStatsJson || "",
       isVoid ? 1 : 0,
       now,
     )
@@ -695,6 +837,27 @@ export async function handleMatchReport(body, env) {
   }
   const mergedMySplitsJson = pickBetterSplits(oppObservedMySplitsJson, mySplitsJson);
   const mergedOppSplitsJson = pickBetterSplits(myObservedOppSplitsJson, opponentSelfSplitsJson);
+  // 攀爬曲线与分段同口径合并: 先到对手的上报行里既有它本人的曲线, 也有它观测到的我方曲线
+  let opponentSelfCurveJson = "";
+  let oppObservedMyCurveJson = "";
+  let opponentSelfEventsJson = "";
+  let oppObservedMyEventsJson = "";
+  let opponentSelfAffJson = "";
+  let oppObservedMyAffJson = "";
+  if (oppReport && oppReport.reporter_steam_id === opponentId) {
+    opponentSelfCurveJson = sanitizeCurveJson(oppReport.reporter_curve);
+    oppObservedMyCurveJson = sanitizeCurveJson(oppReport.opponent_curve);
+    opponentSelfEventsJson = sanitizeCurveEventsJson(oppReport.reporter_events);
+    oppObservedMyEventsJson = sanitizeCurveEventsJson(oppReport.opponent_events);
+    opponentSelfAffJson = sanitizeAffStatsJson(oppReport.reporter_aff_stats, { fromPeer: false });
+    oppObservedMyAffJson = sanitizeAffStatsJson(oppReport.opponent_aff_stats, { fromPeer: true });
+  }
+  const mergedMyCurveJson = pickBetterCurve(oppObservedMyCurveJson, myCurveJson);
+  const mergedOppCurveJson = pickBetterCurve(myObservedOppCurveJson, opponentSelfCurveJson);
+  const mergedMyEventsJson = pickBetterCurveEvents(oppObservedMyEventsJson, myEventsJson);
+  const mergedOppEventsJson = pickBetterCurveEvents(myObservedOppEventsJson, opponentSelfEventsJson);
+  const mergedMyAffJson = pickBetterAffStats(oppObservedMyAffJson, myAffStatsJson);
+  const mergedOppAffJson = pickBetterAffStats(myObservedOppAffStatsJson, opponentSelfAffJson);
 
   // 单次请求只拉取一次上游房态快照, 供身份闸 / 规则闸 / 胜负交叉验证复用,
   // 避免上游超时时串行卡死 3 次
@@ -1118,6 +1281,12 @@ export async function handleMatchReport(body, env) {
   // 无论单方结算还是双端共识, 本人实报优先、缺失时自动由对手观测分段兜底
   const winnerSplitsJson = verifiedWinnerId === reporterId ? mergedMySplitsJson : mergedOppSplitsJson;
   const loserSplitsJson = verifiedWinnerId === reporterId ? mergedOppSplitsJson : mergedMySplitsJson;
+  const winnerCurveJson = verifiedWinnerId === reporterId ? mergedMyCurveJson : mergedOppCurveJson;
+  const loserCurveJson = verifiedWinnerId === reporterId ? mergedOppCurveJson : mergedMyCurveJson;
+  const winnerEventsJson = verifiedWinnerId === reporterId ? mergedMyEventsJson : mergedOppEventsJson;
+  const loserEventsJson = verifiedWinnerId === reporterId ? mergedOppEventsJson : mergedMyEventsJson;
+  const winnerAffJson = verifiedWinnerId === reporterId ? mergedMyAffJson : mergedOppAffJson;
+  const loserAffJson = verifiedWinnerId === reporterId ? mergedOppAffJson : mergedMyAffJson;
 
   // duration_ms 语义收紧: 只记录"胜者真的登顶完赛"的用时
   const winnerFinished = Number(winnerProgress) >= 0.999;
@@ -1226,6 +1395,7 @@ export async function handleMatchReport(body, env) {
     const settled = await env.DB.prepare("SELECT * FROM settled_matches WHERE match_key = ?").bind(key).first();
     if (!settled) throw err;
     await mergeLateSplits(env, key, settled, reporterId, mySplitsJson, myObservedOppSplitsJson, now0());
+    await mergeLateCurves(env, key, settled, reporterId, myCurveJson, myObservedOppCurveJson, now0(), myEventsJson, myObservedOppEventsJson, myAffStatsJson, myObservedOppAffStatsJson);
     await mergeLateMatchMeta(env, key, settled, reporterId, seedType, biomeCode, endReason, segmentWeightsJson);
     const claimsOpposite = !settled.is_void && !!winnerId && winnerId !== settled.winner_steam_id;
     if (claimsOpposite) {
@@ -1264,6 +1434,9 @@ export async function handleMatchReport(body, env) {
       200,
     );
   }
+
+  // 结算已落库后再写曲线: 曲线只是展示数据, 失败不回滚结算
+  await upsertMatchCurves(env, key, winnerCurveJson, loserCurveJson, now, winnerEventsJson, loserEventsJson, winnerAffJson, loserAffJson);
 
   const myNewElo = reporterId === verifiedWinnerId ? settlement.winnerElo : settlement.loserElo;
   const myDelta = reporterId === verifiedWinnerId ? settlement.winnerDelta : settlement.loserDelta;

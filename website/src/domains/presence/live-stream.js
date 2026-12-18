@@ -2,16 +2,81 @@
 
 const PRODUCTION_HOST = "pcsr.dbjd.cafenya.top";
 const USE_LOCAL_API = location.hostname === PRODUCTION_HOST || new URLSearchParams(location.search).get("localApi") === "1";
-const LIVE_STREAM_URL = USE_LOCAL_API
-  ? "/api/live/stream"
-  : `https://${PRODUCTION_HOST}/api/live/stream`;
+const LIVE_API_BASE = USE_LOCAL_API ? "/api/live" : `https://${PRODUCTION_HOST}/api/live`;
+const LIVE_STREAM_URL = `${LIVE_API_BASE}/stream`;
 
 const HIDDEN_DISCONNECT_MS = 30_000;
 const IDLE_SLEEP_MS = 20 * 60 * 1000;
 const RECONNECT_STEPS_MS = [4000, 8000, 15000, 30000];
+const CURVE_SAMPLE_GAP_MS = 1500;
+const CURVE_MIN_JUMP_PERM = 10;
+const CURVE_MAX_LOCAL_PTS = 900;
+
+function mergePointLists(existing, incoming) {
+  const combined = [];
+  for (const list of [existing, incoming]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!Array.isArray(item) || item.length < 2) continue;
+      const t = Math.round(Number(item[0]));
+      const p = Math.max(0, Math.min(1000, Math.round(Number(item[1]))));
+      if (!Number.isFinite(t) || !Number.isFinite(p) || t <= 0) continue;
+      combined.push([t, p]);
+    }
+  }
+  combined.sort((a, b) => a[0] - b[0]);
+  const deduped = [];
+  for (const pt of combined) {
+    if (deduped.length && deduped[deduped.length - 1][0] === pt[0]) {
+      deduped[deduped.length - 1][1] = pt[1];
+    } else {
+      deduped.push(pt);
+    }
+  }
+  if (deduped.length > CURVE_MAX_LOCAL_PTS) {
+    const out = [];
+    for (let i = 0; i < CURVE_MAX_LOCAL_PTS; i += 1) {
+      out.push(deduped[Math.round((i * (deduped.length - 1)) / (CURVE_MAX_LOCAL_PTS - 1))]);
+    }
+    return out;
+  }
+  return deduped;
+}
+
+function mergeEventLists(existing, incoming) {
+  const combined = [];
+  for (const list of [existing, incoming]) {
+    if (!Array.isArray(list)) continue;
+    for (const ev of list) {
+      if (!ev || typeof ev !== "object") continue;
+      const k = String(ev.k || ev.type || "").trim().toLowerCase();
+      const t = Math.round(Number(ev.t));
+      const p = Math.max(0, Math.min(1000, Math.round(Number(ev.p) || 0)));
+      if (!k || !Number.isFinite(t) || t <= 0) continue;
+      combined.push({ k, t, p });
+    }
+  }
+  combined.sort((a, b) => a.t - b.t || a.k.localeCompare(b.k));
+  const out = [];
+  for (const ev of combined) {
+    const dup = out.some((x) => x.k === ev.k && Math.abs(x.t - ev.t) < 4000);
+    if (!dup) out.push(ev);
+  }
+  return out.slice(0, 32);
+}
 
 export function createLiveMatchStream({ onStateChange } = {}) {
   const matches = new Map();
+  // matchId -> Map<steamId, [[tMs, permille], ...]>
+  const curves = new Map();
+  // matchId -> Map<steamId, [{k, t, p}, ...]>
+  const curveEvents = new Map();
+  // matchId -> Map<steamId, { downs, deaths, aff: {...} }>
+  const affStats = new Map();
+  // `${matchId}|${steamId}` -> { deaths, down, pet, lastDownT, lastPetT, lastAff: {...} }
+  const playerTrack = new Map();
+  const curveFetched = new Set();
+  const curveInFlight = new Set();
   let source = null;
   let status = "connecting"; // connecting | live | paused | offline
   let pauseReason = "";
@@ -29,9 +94,171 @@ export function createLiveMatchStream({ onStateChange } = {}) {
       status,
       pauseReason,
       matches: getSortedMatches(),
+      curves,
+      curveEvents,
+      affStats,
       serverClockOffsetMs,
       lastEventAt
     });
+  };
+
+  // 将 SSE 推来的实时快照追加进本地曲线缓存, 实现 0 延迟曲线生长
+  const recordLiveSnapshot = (match, serverNowMs) => {
+    if (!match || !match.id) return;
+    const startedAt = Number(match.startedAt) || 0;
+    if (startedAt <= 0) return;
+    if (match.state !== "running" && match.state !== "finishing" && match.state !== "finished") return;
+
+    const nowTs = Number.isFinite(Number(serverNowMs)) && Number(serverNowMs) > 0
+      ? Number(serverNowMs)
+      : Date.now() + serverClockOffsetMs;
+    const endedAt = Number(match.endedAt) || 0;
+    const elapsed = match.state === "finished" && endedAt > startedAt
+      ? endedAt - startedAt
+      : Math.max(0, nowTs - startedAt);
+    if (elapsed <= 0) return;
+
+    let byPlayer = curves.get(match.id);
+    if (!byPlayer) {
+      byPlayer = new Map();
+      curves.set(match.id, byPlayer);
+    }
+    let evByPlayer = curveEvents.get(match.id);
+    if (!evByPlayer) {
+      evByPlayer = new Map();
+      curveEvents.set(match.id, evByPlayer);
+    }
+    let affByPlayer = affStats.get(match.id);
+    if (!affByPlayer) {
+      affByPlayer = new Map();
+      affStats.set(match.id, affByPlayer);
+    }
+
+    for (const pl of Array.isArray(match.players) ? match.players : []) {
+      const sid = String(pl?.steamId || "");
+      if (!sid) continue;
+      let pts = byPlayer.get(sid);
+      if (!pts) {
+        pts = [];
+        byPlayer.set(sid, pts);
+      }
+
+      const peakMs = Number(pl?.peakMs) || 0;
+      const p = Math.max(0, Math.min(1000, Math.round((Number(pl?.progress) || 0) * 1000)));
+      const tRound = Math.round(elapsed);
+
+      // 实时检测 死亡 / 石化 / 倒地 边缘事件并记入曲线事件表 + 累计异常统计
+      const trackKey = `${match.id}|${sid}`;
+      const prev = playerTrack.get(trackKey) || { deaths: 0, down: false, pet: 0, lastDownT: -99999, lastPetT: -99999, lastAff: {} };
+      const curDeaths = Number(pl?.deaths) || 0;
+      const curDown = Boolean(pl?.down);
+      const curStAff = pl?.stamina?.st && typeof pl.stamina.st === "object" ? pl.stamina.st : {};
+      const curPet = Number(curStAff.pet) || 0;
+      const pushEv = (kind) => {
+        const list = evByPlayer.get(sid) || [];
+        evByPlayer.set(sid, mergeEventLists(list, [{ k: kind, t: tRound, p }]));
+      };
+      if (curDeaths > prev.deaths) {
+        pushEv("death");
+      }
+      if (curDown && !prev.down && tRound - prev.lastDownT >= 10000) {
+        pushEv("down");
+        prev.lastDownT = tRound;
+      }
+      if (curPet >= 25 && prev.pet < 25 && tRound - prev.lastPetT >= 15000) {
+        pushEv("petrify");
+        prev.lastPetT = tRound;
+      }
+
+      // 累计异常状态与昏迷/死亡统计: 优先采信服务端下发的 pl.affStats, 否则本地按正增量兜底累加
+      let acc = affByPlayer.get(sid);
+      if (!acc) {
+        acc = { downs: 0, deaths: 0, aff: {} };
+        affByPlayer.set(sid, acc);
+      }
+      if (curDeaths > acc.deaths) acc.deaths = curDeaths;
+      if (curDown && !prev.down) acc.downs += 1;
+      if (pl?.affStats && typeof pl.affStats === "object") {
+        acc.downs = Math.max(acc.downs, Number(pl.affStats.downs) || 0);
+        acc.deaths = Math.max(acc.deaths, Number(pl.affStats.deaths) || 0);
+        if (pl.affStats.aff && typeof pl.affStats.aff === "object") {
+          for (const [k, v] of Object.entries(pl.affStats.aff)) {
+            const num = Math.round(Number(v) || 0);
+            if (num > (acc.aff[k] || 0)) acc.aff[k] = num;
+          }
+        }
+      } else {
+        for (const [k, v] of Object.entries(curStAff)) {
+          const curVal = Math.round(Number(v) || 0);
+          const prevVal = Number(prev.lastAff[k]) || 0;
+          if (curVal > prevVal) {
+            acc.aff[k] = (acc.aff[k] || 0) + (curVal - prevVal);
+          }
+        }
+      }
+      prev.lastAff = { ...curStAff };
+      prev.deaths = Math.max(prev.deaths, curDeaths);
+      prev.down = curDown;
+      prev.pet = curPet;
+      playerTrack.set(trackKey, prev);
+
+      if (peakMs > 0) {
+        while (pts.length && pts[pts.length - 1][0] >= peakMs) pts.pop();
+        pts.push([peakMs, 1000]);
+        continue;
+      }
+
+      if (pts.length) {
+        const last = pts[pts.length - 1];
+        if (elapsed <= last[0]) continue;
+        if (elapsed - last[0] < CURVE_SAMPLE_GAP_MS && Math.abs(p - last[1]) < CURVE_MIN_JUMP_PERM) continue;
+      }
+      pts.push([tRound, p]);
+      if (pts.length > CURVE_MAX_LOCAL_PTS) {
+        byPlayer.set(sid, mergePointLists(pts, null));
+      }
+    }
+  };
+
+  // 按需拉取服务端累积的完整历史曲线 (用户展开卡片或首次自动展开时调用)
+  const ensureCurve = async (matchId, { force = false } = {}) => {
+    if (destroyed || !matchId) return;
+    if (!force && (curveFetched.has(matchId) || curveInFlight.has(matchId))) return;
+    curveInFlight.add(matchId);
+    try {
+      const resp = await fetch(`${LIVE_API_BASE}/curve?id=${encodeURIComponent(matchId)}`, {
+        headers: { Accept: "application/json" }
+      });
+      if (!resp.ok || destroyed) return;
+      const data = await resp.json();
+      if (!data?.ok || !Array.isArray(data.players) || destroyed) return;
+      let byPlayer = curves.get(matchId);
+      if (!byPlayer) {
+        byPlayer = new Map();
+        curves.set(matchId, byPlayer);
+      }
+      let evByPlayer = curveEvents.get(matchId);
+      if (!evByPlayer) {
+        evByPlayer = new Map();
+        curveEvents.set(matchId, evByPlayer);
+      }
+      for (const pl of data.players) {
+        const sid = String(pl?.steamId || "");
+        if (!sid) continue;
+        if (Array.isArray(pl.points)) {
+          byPlayer.set(sid, mergePointLists(byPlayer.get(sid), pl.points));
+        }
+        if (Array.isArray(pl.events) && pl.events.length) {
+          evByPlayer.set(sid, mergeEventLists(evByPlayer.get(sid), pl.events));
+        }
+      }
+      curveFetched.add(matchId);
+      emit();
+    } catch {
+      // 静默降级: 旧版服务或瞬断时照常使用本地 SSE 累积曲线
+    } finally {
+      curveInFlight.delete(matchId);
+    }
   };
 
   const getSortedMatches = () => {
@@ -102,11 +329,24 @@ export function createLiveMatchStream({ onStateChange } = {}) {
         if (source !== es || destroyed) return;
         try {
           const payload = JSON.parse(event.data);
+          updateOffset(payload.serverNow);
+          const nextIds = new Set();
           matches.clear();
           for (const item of Array.isArray(payload.matches) ? payload.matches : []) {
-            if (item && item.id) matches.set(item.id, item);
+            if (item && item.id) {
+              matches.set(item.id, item);
+              nextIds.add(item.id);
+              recordLiveSnapshot(item, payload.serverNow);
+            }
           }
-          updateOffset(payload.serverNow);
+          for (const id of Array.from(curves.keys())) {
+            if (!nextIds.has(id)) {
+              curves.delete(id);
+              curveEvents.delete(id);
+              affStats.delete(id);
+              curveFetched.delete(id);
+            }
+          }
           failureCount = 0;
           status = "live";
           pauseReason = "";
@@ -118,10 +358,13 @@ export function createLiveMatchStream({ onStateChange } = {}) {
         if (source !== es || destroyed) return;
         try {
           const payload = JSON.parse(event.data);
-          for (const item of Array.isArray(payload.matches) ? payload.matches : []) {
-            if (item && item.id) matches.set(item.id, item);
-          }
           updateOffset(payload.serverNow);
+          for (const item of Array.isArray(payload.matches) ? payload.matches : []) {
+            if (item && item.id) {
+              matches.set(item.id, item);
+              recordLiveSnapshot(item, payload.serverNow);
+            }
+          }
           failureCount = 0;
           status = "live";
           emit();
@@ -134,6 +377,10 @@ export function createLiveMatchStream({ onStateChange } = {}) {
           const payload = JSON.parse(event.data);
           for (const id of Array.isArray(payload.ids) ? payload.ids : []) {
             matches.delete(id);
+            curves.delete(id);
+            curveEvents.delete(id);
+            affStats.delete(id);
+            curveFetched.delete(id);
           }
           updateOffset(payload.serverNow);
           emit();
@@ -221,6 +468,7 @@ export function createLiveMatchStream({ onStateChange } = {}) {
 
   return {
     resume,
+    ensureCurve,
     getServerNow: () => Date.now() + serverClockOffsetMs,
     destroy() {
       destroyed = true;

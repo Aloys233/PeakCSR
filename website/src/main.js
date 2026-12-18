@@ -18,7 +18,7 @@ import {
 import { mountEloChart } from "./domains/player/chart.js";
 import { presenceCard, presenceTrend, mountPresenceChart } from "./domains/presence/view.js";
 import { createLiveMatchStream } from "./domains/presence/live-stream.js";
-import { formatLiveClock, patchLiveSection } from "./domains/presence/live-view.js";
+import { destroyLiveCurves, formatLiveClock, patchLiveSection } from "./domains/presence/live-view.js";
 import { ensureItemAtlas } from "./core/items.js";
 import { SR_KINDS, speedrunBoard, speedrunGrid, speedrunHero, speedrunToolbar } from "./domains/speedrun/view.js";
 import { rulesPage } from "./domains/rules/view.js";
@@ -757,7 +757,8 @@ async function renderPresence() {
   let refreshing = false;
   let liveFilter = "all";
   const expandedLiveIds = new Set();
-  let liveState = { status: "connecting", pauseReason: "", matches: [], serverClockOffsetMs: 0, lastEventAt: 0 };
+  const userToggledLiveIds = new Set();
+  let liveState = { status: "connecting", pauseReason: "", matches: [], curves: new Map(), curveEvents: new Map(), affStats: new Map(), serverClockOffsetMs: 0, lastEventAt: 0 };
 
   const bindLiveShell = (root) => {
     const resumeBtn = root.querySelector("#live-resume-btn");
@@ -785,6 +786,7 @@ async function renderPresence() {
       btn.addEventListener("click", () => {
         const id = btn.dataset.liveToggle || "";
         if (!id) return;
+        userToggledLiveIds.add(id);
         const card = btn.closest(".live-card");
         const drawer = card ? card.querySelector(".live-splits-drawer") : null;
         if (expandedLiveIds.has(id)) {
@@ -797,6 +799,8 @@ async function renderPresence() {
           btn.setAttribute("aria-expanded", "true");
           if (card) card.classList.add("is-open");
           if (drawer) drawer.hidden = false;
+          if (liveStream) liveStream.ensureCurve(id);
+          paintLive();
         }
       });
     });
@@ -811,6 +815,9 @@ async function renderPresence() {
       status: liveState.status,
       pauseReason: liveState.pauseReason,
       matches: liveState.matches,
+      curves: liveState.curves,
+      curveEvents: liveState.curveEvents,
+      affStats: liveState.affStats,
       filter: liveFilter,
       expandedIds: expandedLiveIds,
       serverNow,
@@ -899,6 +906,14 @@ async function renderPresence() {
     liveStream = createLiveMatchStream({
       onStateChange(next) {
         liveState = next;
+        // 首次有活跃对局时默认展开焦点首局并预拉服务端曲线历史, 方便观众直达攀登曲线
+        const activeFirst = Array.isArray(next.matches) ? next.matches.find((m) => m && m.id) : null;
+        if (activeFirst && !expandedLiveIds.size && !userToggledLiveIds.has(activeFirst.id)) {
+          expandedLiveIds.add(activeFirst.id);
+        }
+        for (const id of expandedLiveIds) {
+          if (liveStream) liveStream.ensureCurve(id);
+        }
         paintLive();
       }
     });
@@ -918,6 +933,7 @@ async function renderPresence() {
       if (timerId) clearInterval(timerId);
       if (clockTimerId) clearInterval(clockTimerId);
       if (liveStream) liveStream.destroy();
+      destroyLiveCurves(document.getElementById("live-matches-slot"));
       document.removeEventListener("visibilitychange", onVisibility);
       chartCleanup();
     };

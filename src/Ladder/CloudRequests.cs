@@ -34,6 +34,13 @@ namespace PeakCSR
         public List<CloudSplitDto> MySplits;
         // 赛中观测到的对手分段 (可选): 仅作云端兜底, 绝不覆盖对手本人实报
         public List<CloudSplitDto> OppSplits;
+        // 攀爬曲线 [[相对开赛毫秒, 进度千分比], ...] (仅展示用, 不参与签名); 对手侧同样仅作兜底
+        public long[][] MyCurve;
+        public long[][] OppCurve;
+        public List<ClimbCurveEvent> MyEvents;
+        public List<ClimbCurveEvent> OppEvents;
+        public AffStatsDto MyAffStats;
+        public AffStatsDto OppAffStats;
         public MatchIntegritySummary Integrity;
     }
 

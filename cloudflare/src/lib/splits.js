@@ -95,6 +95,191 @@ export function pickBetterSplits(existingRaw, incomingRaw) {
   return incJson.length > curJson.length ? incJson : curJson;
 }
 
+// ===== 攀爬曲线 (进度-时间) =====
+//
+// 线上格式: [[相对开赛毫秒 t, 进度千分比 p], ...]
+//   - t 严格递增, 0 < t <= 12h; p 钳到 0..1000
+//   - 最多 CURVE_MAX_POINTS 点, 超出时等距抽稀并保留首尾
+//   - 至少 2 个点才有意义, 否则视为无曲线
+// 仅用于网站绘图, 不参与签名与 ELO, 伪造没有收益; 这里只做长度与数值钳制
+export const CURVE_MAX_POINTS = 400;
+const CURVE_MAX_T_MS = 12 * 60 * 60 * 1000;
+
+export function parseCurveArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== "string" || raw.length <= 2) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+// 清洗并压缩成 JSON 字符串; 非法/不足 2 点返回 ""
+export function sanitizeCurveJson(raw) {
+  const input = parseCurveArray(raw);
+  if (input.length < 2) return "";
+  const pts = [];
+  let prevT = 0;
+  for (let i = 0; i < input.length; i++) {
+    const it = input[i];
+    if (!Array.isArray(it) || it.length < 2) continue;
+    const t = Math.round(Number(it[0]));
+    const p = Math.round(Number(it[1]));
+    if (!Number.isFinite(t) || !Number.isFinite(p)) continue;
+    if (t <= prevT || t > CURVE_MAX_T_MS) continue;
+    prevT = t;
+    pts.push([t, Math.max(0, Math.min(1000, p))]);
+  }
+  if (pts.length < 2) return "";
+
+  let out = pts;
+  if (pts.length > CURVE_MAX_POINTS) {
+    out = [];
+    for (let i = 0; i < CURVE_MAX_POINTS; i++) {
+      out.push(pts[Math.round((i * (pts.length - 1)) / (CURVE_MAX_POINTS - 1))]);
+    }
+  }
+  try {
+    return JSON.stringify(out);
+  } catch {
+    return "";
+  }
+}
+
+// 两份同一玩家曲线择优: 覆盖时间跨度更长者优先 (更接近完赛), 其次点数更多者
+export function pickBetterCurve(existingRaw, incomingRaw) {
+  const cur = parseCurveArray(existingRaw);
+  const inc = parseCurveArray(incomingRaw);
+  const curJson = cur.length >= 2 ? (typeof existingRaw === "string" ? existingRaw : JSON.stringify(cur)) : "";
+  const incJson = inc.length >= 2 ? (typeof incomingRaw === "string" ? incomingRaw : JSON.stringify(inc)) : "";
+  if (!incJson) return curJson;
+  if (!curJson) return incJson;
+  const curEnd = Number(cur[cur.length - 1][0]) || 0;
+  const incEnd = Number(inc[inc.length - 1][0]) || 0;
+  if (incEnd !== curEnd) return incEnd > curEnd ? incJson : curJson;
+  return inc.length > cur.length ? incJson : curJson;
+}
+
+const VALID_CURVE_EVENT_KINDS = new Set(["death", "petrify", "down"]);
+const CURVE_MAX_EVENTS = 32;
+
+export function parseCurveEventsArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== "string" || raw.length <= 2) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function sanitizeCurveEventsJson(raw) {
+  const input = parseCurveEventsArray(raw);
+  if (!input.length) return "";
+  const out = [];
+  for (let i = 0; i < input.length && out.length < CURVE_MAX_EVENTS; i++) {
+    const it = input[i];
+    if (!it || typeof it !== "object") continue;
+    const k = String(it.k || it.type || "")
+      .trim()
+      .toLowerCase();
+    if (!VALID_CURVE_EVENT_KINDS.has(k)) continue;
+    const t = Math.round(Number(it.t));
+    const p = Math.round(Number(it.p));
+    if (!Number.isFinite(t) || t <= 0 || t > CURVE_MAX_T_MS) continue;
+    if (!Number.isFinite(p)) continue;
+    out.push({ k, t, p: Math.max(0, Math.min(1000, p)) });
+  }
+  if (!out.length) return "";
+  out.sort((a, b) => a.t - b.t);
+  try {
+    return JSON.stringify(out);
+  } catch {
+    return "";
+  }
+}
+
+export function pickBetterCurveEvents(existingRaw, incomingRaw) {
+  const cur = parseCurveEventsArray(existingRaw);
+  const inc = parseCurveEventsArray(incomingRaw);
+  const curJson = cur.length ? (typeof existingRaw === "string" ? existingRaw : JSON.stringify(cur)) : "";
+  const incJson = inc.length ? (typeof incomingRaw === "string" ? incomingRaw : JSON.stringify(inc)) : "";
+  if (!incJson) return curJson;
+  if (!curJson) return incJson;
+  return inc.length > cur.length ? incJson : curJson;
+}
+
+// ===== 本局累计异常状态与昏迷/死亡统计 =====
+// 格式: { downs, deaths, aff: { pet: 375, drw: 224, ... } }
+const VALID_AFF_KEYS = new Set([
+  "inj", "hun", "cld", "poi", "crab", "cur", "drw", "wt", "hot", "thn", "spr", "web", "arr", "pet", "fly",
+]);
+
+export function parseAffStats(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== "string" || raw.length <= 2) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeAffStatsJson(raw, { fromPeer = false } = {}) {
+  const input = parseAffStats(raw);
+  if (!input) return "";
+  const downs = Math.max(0, Math.min(999, Math.round(Number(input.downs) || 0)));
+  const deaths = Math.max(0, Math.min(999, Math.round(Number(input.deaths) || 0)));
+  const aff = {};
+  let affKeys = 0;
+  if (input.aff && typeof input.aff === "object" && !Array.isArray(input.aff)) {
+    for (const [k, v] of Object.entries(input.aff)) {
+      const key = String(k || "").trim().toLowerCase();
+      if (!VALID_AFF_KEYS.has(key)) continue;
+      const num = Math.max(0, Math.min(99999, Math.round(Number(v) || 0)));
+      if (num > 0) {
+        aff[key] = num;
+        affKeys++;
+      }
+    }
+  }
+  const out = { downs, deaths, aff };
+  if (fromPeer || input.peer === true) out.peer = true;
+  if (fromPeer && downs === 0 && deaths === 0 && affKeys === 0) return "";
+  try {
+    return JSON.stringify(out);
+  } catch {
+    return "";
+  }
+}
+
+function affStatsScore(obj) {
+  if (!obj) return -1;
+  let sum = (Number(obj.downs) || 0) * 10 + (Number(obj.deaths) || 0) * 10;
+  if (obj.aff && typeof obj.aff === "object") {
+    for (const v of Object.values(obj.aff)) sum += Number(v) || 0;
+  }
+  return sum;
+}
+
+export function pickBetterAffStats(existingRaw, incomingRaw) {
+  const cur = parseAffStats(existingRaw);
+  const inc = parseAffStats(incomingRaw);
+  const curJson = cur ? (typeof existingRaw === "string" ? existingRaw : JSON.stringify(cur)) : "";
+  const incJson = inc ? (typeof incomingRaw === "string" ? incomingRaw : JSON.stringify(inc)) : "";
+  if (!incJson) return curJson;
+  if (!curJson) return incJson;
+  const curPeer = cur.peer === true;
+  const incPeer = inc.peer === true;
+  if (curPeer && !incPeer) return incJson;
+  if (!curPeer && incPeer) return curJson;
+  return affStatsScore(inc) >= affStatsScore(cur) ? incJson : curJson;
+}
+
 // 群系路线代码清洗 (如 "SRMV" / "STAG", 仅保留合法大写字母, 最长 8 位)
 export function sanitizeBiomeCode(raw) {
   const s = String(raw || "")

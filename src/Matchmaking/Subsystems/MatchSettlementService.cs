@@ -639,6 +639,23 @@ namespace PeakCSR
                 if (selfSummited)
                 {
                     durationMs = session.SelfPeakMs > 0 ? session.SelfPeakMs : _gw.TimerElapsedMs;
+                    // 攀爬曲线补终点: 我方登顶用权威用时收尾 (对手若已宣告登顶同样补齐)
+                    session.Curves.SealSelfFinish(durationMs);
+                }
+                if (session.OppPeakMs > 0) session.Curves.SealOppFinish(session.OppPeakMs);
+                long endElapsedMs = session.WallClockElapsedMs();
+                if (string.Equals(endReason, "loser_died", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (iWon)
+                    {
+                        session.AffStats.NoteOppDeath();
+                        if (endElapsedMs > 0L) session.Curves.RecordOppEvent("death", endElapsedMs, session.OppBestProgress);
+                    }
+                    else
+                    {
+                        session.AffStats.NoteSelfDeath();
+                        if (endElapsedMs > 0L) session.Curves.RecordSelfEvent("death", endElapsedMs, session.MyBestProgress);
+                    }
                 }
                 // 我方分段随战报一起上送, 并附带赛中观测到的对手分段、群系代码、结束原因与锚点链权值
                 List<CloudSplitDto> mySplits = PostMatchReportFactory.BuildSplitPayload(postData);
@@ -674,6 +691,12 @@ namespace PeakCSR
                     OppEnteredNadir = session.OppEnteredNadir,
                     MySplits = mySplits,
                     OppSplits = oppSplits,
+                    MyCurve = session.Curves.ExportSelf(),
+                    OppCurve = session.Curves.ExportOpp(),
+                    MyEvents = session.Curves.ExportSelfEvents(),
+                    OppEvents = session.Curves.ExportOppEvents(),
+                    MyAffStats = session.AffStats.ExportSelf(),
+                    OppAffStats = session.AffStats.ExportOpp(),
                     Integrity = integrity
                 });
             }

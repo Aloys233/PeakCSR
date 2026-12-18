@@ -46,31 +46,32 @@ var allowedStatusKeys = map[string]struct{}{
 // PushPayload 是游戏客户端发往 POST /api/live/push 的实时上报载荷。
 // 严守盲打防剧透红线：不包含 seed / levelIndex / 未到达的后续群系路线。
 type PushPayload struct {
-	SteamID         string          `json:"steamId"`
-	RoomCode        string          `json:"roomCode"`
-	OpponentSteamID string          `json:"opponentSteamId,omitempty"`
-	Phase           string          `json:"phase"`
-	Format          int             `json:"format"`
-	Ascent          int             `json:"ascent"`
-	Playstyle       int             `json:"playstyle"`
-	Rated           *bool           `json:"rated,omitempty"`
-	StartedAtMs     int64           `json:"startedAtMs,omitempty"`
-	Progress        float64         `json:"progress"`
-	Biome           string          `json:"biome,omitempty"`
-	Nadir           bool            `json:"nadir,omitempty"`
-	Stamina         *StaminaPayload `json:"stamina,omitempty"`
-	Inv             *InvPayload     `json:"inv,omitempty"`
-	Splits          []SplitPoint    `json:"splits,omitempty"`
-	Down            bool            `json:"down,omitempty"`
-	Deaths          int             `json:"deaths,omitempty"`
-	PeakMs          int64           `json:"peakMs,omitempty"`
-	Winner          string          `json:"winner,omitempty"`
-	EndReason       string          `json:"endReason,omitempty"`
-	Name            string          `json:"name,omitempty"`
-	Elo             int             `json:"elo,omitempty"`
-	OppHint         *OpponentHint   `json:"oppHint,omitempty"`
-	TS              int64           `json:"ts"`
-	Sig             string          `json:"sig"`
+	SteamID         string           `json:"steamId"`
+	RoomCode        string           `json:"roomCode"`
+	OpponentSteamID string           `json:"opponentSteamId,omitempty"`
+	Phase           string           `json:"phase"`
+	Format          int              `json:"format"`
+	Ascent          int              `json:"ascent"`
+	Playstyle       int              `json:"playstyle"`
+	Rated           *bool            `json:"rated,omitempty"`
+	StartedAtMs     int64            `json:"startedAtMs,omitempty"`
+	Progress        float64          `json:"progress"`
+	Biome           string           `json:"biome,omitempty"`
+	Nadir           bool             `json:"nadir,omitempty"`
+	Stamina         *StaminaPayload  `json:"stamina,omitempty"`
+	Inv             *InvPayload      `json:"inv,omitempty"`
+	Splits          []SplitPoint     `json:"splits,omitempty"`
+	AffStats        *AffStatsPayload `json:"affStats,omitempty"`
+	Down            bool             `json:"down,omitempty"`
+	Deaths          int              `json:"deaths,omitempty"`
+	PeakMs          int64            `json:"peakMs,omitempty"`
+	Winner          string           `json:"winner,omitempty"`
+	EndReason       string           `json:"endReason,omitempty"`
+	Name            string           `json:"name,omitempty"`
+	Elo             int              `json:"elo,omitempty"`
+	OppHint         *OpponentHint    `json:"oppHint,omitempty"`
+	TS              int64            `json:"ts"`
+	Sig             string           `json:"sig"`
 }
 
 // OpponentHint 让单方更新了新客户端的对局也能展示对手基础赛况（若对手已自行上报则以对手权威为准）。
@@ -93,6 +94,13 @@ type StaminaPayload struct {
 	Main  int            `json:"s"`
 	Extra int            `json:"ex,omitempty"`
 	Aff   map[string]int `json:"st,omitempty"`
+}
+
+// AffStatsPayload 是单名选手本局累计承受的异常状态总值与昏迷/死亡次数。
+type AffStatsPayload struct {
+	Downs  int            `json:"downs"`
+	Deaths int            `json:"deaths"`
+	Aff    map[string]int `json:"aff,omitempty"`
 }
 
 type ItemSlot struct {
@@ -123,23 +131,24 @@ type TierView struct {
 
 // PlayerView 是通过 SSE 推给网页端的单个参赛者实时快照。
 type PlayerView struct {
-	SteamID       string          `json:"steamId"`
-	Name          string          `json:"name"`
-	Country       string          `json:"country,omitempty"`
-	Elo           int             `json:"elo"`
-	Tier          *TierView       `json:"tier,omitempty"`
-	Streak        int             `json:"streak,omitempty"`
-	Progress      float64         `json:"progress"`
-	Biome         string          `json:"biome,omitempty"`
-	Nadir         bool            `json:"nadir,omitempty"`
-	Stamina       *StaminaPayload `json:"stamina,omitempty"`
-	Inv           *InvPayload     `json:"inv,omitempty"`
-	Splits        []SplitPoint    `json:"splits,omitempty"`
-	Down          bool            `json:"down,omitempty"`
-	Deaths        int             `json:"deaths,omitempty"`
-	PeakMs        int64           `json:"peakMs,omitempty"`
-	Authoritative bool            `json:"authoritative"`
-	Online        bool            `json:"online"`
+	SteamID       string           `json:"steamId"`
+	Name          string           `json:"name"`
+	Country       string           `json:"country,omitempty"`
+	Elo           int              `json:"elo"`
+	Tier          *TierView        `json:"tier,omitempty"`
+	Streak        int              `json:"streak,omitempty"`
+	Progress      float64          `json:"progress"`
+	Biome         string           `json:"biome,omitempty"`
+	Nadir         bool             `json:"nadir,omitempty"`
+	Stamina       *StaminaPayload  `json:"stamina,omitempty"`
+	Inv           *InvPayload      `json:"inv,omitempty"`
+	Splits        []SplitPoint     `json:"splits,omitempty"`
+	AffStats      *AffStatsPayload `json:"affStats,omitempty"`
+	Down          bool             `json:"down,omitempty"`
+	Deaths        int              `json:"deaths,omitempty"`
+	PeakMs        int64            `json:"peakMs,omitempty"`
+	Authoritative bool             `json:"authoritative"`
+	Online        bool             `json:"online"`
 }
 
 // MatchView 是通过 SSE 推给网页端的单场公开实时对局（不包含真实 roomCode）。
@@ -250,6 +259,7 @@ func ValidateAndSanitizePush(p *PushPayload) error {
 	p.Stamina = sanitizeStamina(p.Stamina)
 	p.Inv = sanitizeInv(p.Inv)
 	p.Splits = sanitizeSplits(p.Splits)
+	p.AffStats = sanitizeAffStats(p.AffStats)
 
 	if p.OppHint != nil {
 		p.OppHint.SteamID = strings.TrimSpace(p.OppHint.SteamID)
@@ -357,6 +367,47 @@ func sanitizeStamina(st *StaminaPayload) *StaminaPayload {
 		}
 	}
 	return out
+}
+
+func sanitizeAffStats(st *AffStatsPayload) *AffStatsPayload {
+	if st == nil {
+		return nil
+	}
+	out := &AffStatsPayload{
+		Downs:  clampInt(st.Downs, 0, 999),
+		Deaths: clampInt(st.Deaths, 0, 999),
+	}
+	if len(st.Aff) > 0 {
+		clean := make(map[string]int, len(st.Aff))
+		for k, v := range st.Aff {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if _, ok := allowedStatusKeys[key]; !ok {
+				continue
+			}
+			clamped := clampInt(v, 0, 99999)
+			if clamped > 0 {
+				clean[key] = clamped
+			}
+		}
+		if len(clean) > 0 {
+			out.Aff = clean
+		}
+	}
+	return out
+}
+
+func cloneAffStats(s *AffStatsPayload) *AffStatsPayload {
+	if s == nil {
+		return nil
+	}
+	cp := &AffStatsPayload{Downs: s.Downs, Deaths: s.Deaths}
+	if len(s.Aff) > 0 {
+		cp.Aff = make(map[string]int, len(s.Aff))
+		for k, v := range s.Aff {
+			cp.Aff[k] = v
+		}
+	}
+	return cp
 }
 
 func sanitizeInv(inv *InvPayload) *InvPayload {

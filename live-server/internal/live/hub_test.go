@@ -232,3 +232,149 @@ func TestPerIPConnectionLimit(t *testing.T) {
 	hub.Unsubscribe(s2)
 	hub.Unsubscribe(s4)
 }
+
+func TestLiveClimbCurveEndpointAndDecimation(t *testing.T) {
+	cfg := DefaultHubConfig()
+	hub := NewHub(cfg, nil)
+	defer hub.Close()
+
+	baseNow := time.UnixMilli(1700000100000)
+	curNow := baseNow
+	hub.nowFn = func() time.Time { return curNow }
+
+	mux := http.NewServeMux()
+	h := NewHandler(hub, ServerConfig{
+		SharedSalt:       DefaultSharedSalt,
+		RequireSignature: false,
+		TrustProxy:       true,
+	})
+	h.RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	sidA := "76561198000000101"
+	sidB := "76561198000000102"
+	startMs := baseNow.UnixMilli() - 10_000
+
+	// 推进 3 个采样点 + 对手 oppHint
+	for i, prog := range []float64{0.12, 0.35, 0.62} {
+		curNow = baseNow.Add(time.Duration(i*5) * time.Second)
+		p := PushPayload{
+			SteamID:         sidA,
+			RoomCode:        "CURVE1",
+			OpponentSteamID: sidB,
+			Phase:           "running",
+			Format:          0,
+			Ascent:          2,
+			StartedAtMs:     startMs,
+			Progress:        prog,
+			Down:            i == 1,
+			Deaths:          map[int]int{2: 1}[i],
+			Stamina: &StaminaPayload{
+				Main: 60,
+				Aff:  map[string]int{"pet": map[int]int{1: 40}[i]},
+			},
+			OppHint: &OpponentHint{
+				SteamID:  sidB,
+				Name:     "ClimberB",
+				Progress: prog * 0.8,
+			},
+			Name: "ClimberA",
+			TS:   curNow.UnixMilli(),
+		}
+		if err := ValidateAndSanitizePush(&p); err != nil {
+			t.Fatalf("validate push %d: %v", i, err)
+		}
+		if _, ok := hub.IngestPush(&p); !ok {
+			t.Fatalf("ingest push %d failed", i)
+		}
+	}
+
+	// 选手 A 登顶封口
+	curNow = baseNow.Add(25 * time.Second)
+	peakPush := PushPayload{
+		SteamID:         sidA,
+		RoomCode:        "CURVE1",
+		OpponentSteamID: sidB,
+		Phase:           "finishing",
+		Format:          0,
+		Ascent:          2,
+		StartedAtMs:     startMs,
+		Progress:        1.0,
+		PeakMs:          32_500,
+		TS:              curNow.UnixMilli(),
+	}
+	_ = ValidateAndSanitizePush(&peakPush)
+	matchID, ok := hub.IngestPush(&peakPush)
+	if !ok || !IsValidMatchID(matchID) {
+		t.Fatalf("unexpected matchID=%q ok=%v", matchID, ok)
+	}
+
+	// GET /api/live/curve
+	resp, err := ts.Client().Get(ts.URL + "/api/live/curve?id=" + matchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var view CurveView
+	if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+		t.Fatalf("decode curve: %v", err)
+	}
+	if !view.OK || view.ID != matchID || len(view.Players) != 2 {
+		t.Fatalf("unexpected curve view: %+v", view)
+	}
+	ptsA := view.Players[0].Points
+	ptsB := view.Players[1].Points
+	if len(ptsA) != 4 {
+		t.Fatalf("expected 4 points for player A (3 samples + peak seal), got %d: %+v", len(ptsA), ptsA)
+	}
+	lastA := ptsA[len(ptsA)-1]
+	if lastA[0] != 32_500 || lastA[1] != 1000 {
+		t.Fatalf("expected sealed peak [32500, 1000], got %+v", lastA)
+	}
+	if len(ptsB) != 3 {
+		t.Fatalf("expected 3 oppHint points for player B, got %d: %+v", len(ptsB), ptsB)
+	}
+	evsA := view.Players[0].Events
+	if len(evsA) != 3 {
+		t.Fatalf("expected 3 events (down, petrify, death) for player A, got %d: %+v", len(evsA), evsA)
+	}
+	// 验证服务端兜底自动累加了昏迷、死亡与石化异常值
+	snap := hub.Snapshot()
+	if len(snap.Matches) != 1 || snap.Matches[0].Players[0].AffStats == nil {
+		t.Fatalf("expected affStats on player snapshot")
+	}
+	affA := snap.Matches[0].Players[0].AffStats
+	if affA.Downs != 1 || affA.Deaths != 1 || affA.Aff["pet"] != 40 {
+		t.Fatalf("unexpected fallback affStats: %+v", affA)
+	}
+
+	// 非法 ID 返回 400
+	badResp, err := ts.Client().Get(ts.URL + "/api/live/curve?id=bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid id, got %d", badResp.StatusCode)
+	}
+
+	// 验证超上限抽稀能保留首尾且不越界
+	slot := &playerSlot{steamID: "test"}
+	for i := 1; i <= MaxCurvePoints+50; i++ {
+		appendCurvePoint(slot, int64(i)*2000, (i*1000)/(MaxCurvePoints+50))
+	}
+	if len(slot.curve) > MaxCurvePoints {
+		t.Fatalf("curve exceeded max points: %d", len(slot.curve))
+	}
+	out := downsampleCurve(slot.curve, MaxCurveOutPoints)
+	if len(out) != MaxCurveOutPoints {
+		t.Fatalf("expected %d downsampled points, got %d", MaxCurveOutPoints, len(out))
+	}
+	if out[0][0] != slot.curve[0].t || out[len(out)-1][0] != slot.curve[len(slot.curve)-1].t {
+		t.Fatalf("downsample did not preserve endpoints")
+	}
+}

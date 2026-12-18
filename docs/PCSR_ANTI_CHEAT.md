@@ -4,8 +4,8 @@
 
 - 适用范围：PCSR 排位对局
 - 不适用范围：练习模式、自由游玩、非 PCSR 房间
-- 实现代码：`src/Patches/CannonBackpackExploitPatch.cs`、`src/Patches/PlayDeadClimbExploitPatch.cs`、`src/Patches/BounceRagdollExploitPatch.cs`、`src/Patches/ConsumeDropRacePatch.cs`、`src/Patches/ConsumedItemReprobes.cs`
-- 观测汇总：`src/Patches/ExploitGuard.cs`、`src/Security/ConsumedItemLedger.cs`
+- 实现代码：`src/Patches/AntiCheat/CannonBackpackExploitPatch.cs`、`src/Patches/AntiCheat/PlayDeadClimbExploitPatch.cs`、`src/Patches/AntiCheat/BounceRagdollExploitPatch.cs`、`src/Patches/AntiCheat/ConsumeDropRacePatch.cs`、`src/Patches/AntiCheat/ConsumedItemReprobes.cs`
+- 观测汇总：`src/Patches/AntiCheat/ExploitGuard.cs`、`src/Security/ConsumedItemLedger.cs`
 
 ---
 

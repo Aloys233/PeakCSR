@@ -206,9 +206,19 @@ namespace PeakCSR
             }
         }
 
-        private static void ApplyStatusTransitions(MatchSession s, IRankedPeakGateway gw, RaceInfo race,
+        private void ApplyStatusTransitions(MatchSession s, IRankedPeakGateway gw, RaceInfo race,
             bool oppFinishedHint, long oppFinishedMs)
         {
+            // 等待阶段房间已被服务端收尾 (对手离开/房主退出): 立刻退回队列, 不能干等
+            if (s.State == CsMatchState.WaitingOpponent
+                && string.Equals(race.Status, "finished", StringComparison.OrdinalIgnoreCase)
+                && !s.SwitchingRerollRoom
+                && !s.RerollMigrating)
+            {
+                HandleWaitingRoomEnded(s, race);
+                return;
+            }
+
             if (race.Status == "loading" && s.State != CsMatchState.Finished)
             {
                 // 每次进入加载阶段都重新计时
@@ -281,8 +291,52 @@ namespace PeakCSR
             }
         }
 
+        // 等待对手时房间已经没了: 退房并回到搜索队列, 保留本会话的换图期望
+        private void HandleWaitingRoomEnded(MatchSession s, RaceInfo race)
+        {
+            string code = s.InviteCode ?? "";
+            int participants = race != null && race.Participants != null ? race.Participants.Count : 0;
+            PcsrLog.LogWarning("[PeakCSR] 等待对手期间房间 [" + code + "] 已被服务端收尾 (status="
+                + (race != null ? race.Status : "?") + ", 参与者=" + participants
+                + ")，退回匹配队列重新找房。");
+            try { _gw.PushSystemChat(CsrLoc.T("status.closed")); } catch { }
+
+            if (!string.IsNullOrEmpty(code)) s.LastOwnedRaceCode = code;
+            // 先改状态再退房, 让 LeaveRace 触发的空回调被抑制
+            s.SuppressRaceClosedUntil = Time.realtimeSinceStartup + MatchSession.SuppressRaceClosedWindowSeconds;
+            s.InviteCode = "";
+            s.ResetOpponentInfo();
+            s.RoomOpInFlight = false;
+            s.RoomOpStartedAt = -1f;
+            s.TransitionInFlight = false;
+            s.State = CsMatchState.SearchingLobby;
+            s.NextLobbyPollTime = 0f;
+            s.NextConvergePollTime = Time.realtimeSinceStartup + 2f;
+            s.StatusMessage = CsrLoc.T("status.closed");
+
+            try
+            {
+                if (_gw.InRace || _gw.RaceIsOver) _gw.LeaveRace();
+            }
+            catch (Exception ex)
+            {
+                PcsrLog.LogWarning("[PeakCSR] 等待期房间结束后退房失败 (可忽略): " + ex.Message);
+            }
+            try
+            {
+                MatchCoordinator mc = MatchCoordinator.Instance;
+                if (mc != null) mc.ClearRerollFlowLock();
+            }
+            catch
+            {
+            }
+            s.Notify();
+        }
+
         private static void TryEvaluateWinCondition(MatchSession s, RaceInfo race, RaceParticipant self, RaceParticipant opp)
         {
+            // 搜索/等待期不属于对局, 房间收尾不能触发结算 (否则换房重排会被误判胜负)
+            if (s.State == CsMatchState.SearchingLobby || s.State == CsMatchState.WaitingOpponent) return;
             // 迁移期冻结胜负判定
             if (!s.SwitchingRerollRoom
                 && !s.RerollMigrating

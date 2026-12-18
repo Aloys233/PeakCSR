@@ -12,8 +12,6 @@ namespace PeakCSR
         private readonly IRankedPeakGateway _gw;
         private readonly MatchCoordinator _owner;
         public readonly CsrQueueStats QueueStats = new CsrQueueStats();
-        // 收敛诊断日志节流: 等待阶段每 3 秒轮询一次, 不能每次都刷候选
-        private float _nextConvergeDiagAt;
 
         public LobbyMatchmaker(IRankedPeakGateway gw, MatchCoordinator owner)
         {
@@ -315,6 +313,8 @@ namespace PeakCSR
         {
             if (session.ConvergeFetchInFlight) return;
             if (_gw.ServiceAvailable == false) return;
+            // 房间已被服务端收尾时不要再收敛轮询
+            if (_gw.RaceIsOver) return;
 
             // 已经握手成功/已有对手, 无需收敛
             if (session.OpponentVerified || !string.IsNullOrEmpty(session.OpponentSteamId)) return;
@@ -358,16 +358,13 @@ namespace PeakCSR
 
             if (!IsStillCurrent(session)) return;
             if (session.State != CsMatchState.WaitingOpponent) return;
+            if (_gw.RaceIsOver) return;
             if (session.OpponentVerified || !string.IsNullOrEmpty(session.OpponentSteamId)) return;
             if (session.StartCountdownUntil > 0f) return;
 
             RaceLobbyEntry rival = LobbyFilter.FindConvergeTarget(entries, session.InviteCode,
                 session.PendingFormat, session.PendingAscent, session.IsRatedMatch, session.PendingPlaystyle);
-            if (rival == null)
-            {
-                LogConvergeDiagnostics(session, entries);
-                return;
-            }
+            if (rival == null) return;
 
             PcsrLog.LogInfo("[PeakCSR] 收敛: 放弃自建房 [" + session.InviteCode + "]，迁移到 [" + rival.InviteCode + "]。");
             _gw.PushSystemChat(CsrLoc.T("chat.converge", rival.InviteCode));
@@ -380,37 +377,6 @@ namespace PeakCSR
             // 关键: 必须等退房真的落地后再 join
             JoinConvergeTarget(session, target, 0);
             session.Notify();
-        }
-
-        // 收敛轮询无目标时的诊断: 只写日志, 不占用玩家 UI 文案
-        private void LogConvergeDiagnostics(MatchSession session, List<RaceLobbyEntry> entries)
-        {
-            if (Time.realtimeSinceStartup < _nextConvergeDiagAt) return;
-            _nextConvergeDiagAt = Time.realtimeSinceStartup + 6f;
-
-            int pcsrRooms = 0;
-            int sameMagic = 0;
-            string wantMagic = RoomMagicCodec.GetMagicAutoEndMs(
-                session.PendingFormat, session.PendingAscent, session.IsRatedMatch, session.PendingPlaystyle).ToString();
-            if (entries != null)
-            {
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    RaceLobbyEntry e = entries[i];
-                    if (e == null) continue;
-                    if (!RoomMagicCodec.IsCurrentCsrMagicMs(e.AutoEndMs)) continue;
-                    pcsrRooms++;
-                    if (e.AutoEndMs == RoomMagicCodec.GetMagicAutoEndMs(
-                            session.PendingFormat, session.PendingAscent,
-                            session.IsRatedMatch, session.PendingPlaystyle)) sameMagic++;
-                }
-            }
-            PcsrLog.LogInfo("[PeakCSR] 收敛诊断: 本房=[" + session.InviteCode + "] 目标魔数=" + wantMagic
-                + " 列表PCSR房=" + pcsrRooms + " 同池=" + sameMagic
-                + " (候选总数=" + (entries != null ? entries.Count : 0) + ")。"
-                + (sameMagic == 0 && pcsrRooms > 0
-                    ? " 同池为 0: 对方赛制/难度/计分/玩法与本机不一致, 或本机房间数已是列表唯一同池房。"
-                    : ""));
         }
 
         // 收敛迁移: 先确认离开旧房, 再进入目标房

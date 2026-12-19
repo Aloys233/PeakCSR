@@ -709,6 +709,7 @@ namespace PeakCSR
             // CharacterData 字段
             private static MemberInfo _mCurrentStamina;
             private static MemberInfo _mExtraStamina;
+            private static MemberInfo _mPetrifyAmount;
             private static MemberInfo _mPassedOut;
             private static MemberInfo _mDead;
 
@@ -825,6 +826,7 @@ namespace PeakCSR
                         Type dt = c.data.GetType();
                         _mCurrentStamina = FindMember(dt, "currentStamina");
                         _mExtraStamina = FindMember(dt, "extraStamina");
+                        _mPetrifyAmount = FindMember(dt, "petrifyAmount");
                         _mPassedOut = FindMember(dt, "passedOut");
                         _mDead = FindMember(dt, "dead");
                     }
@@ -908,25 +910,55 @@ namespace PeakCSR
                 }
             }
 
+            private static int ReadPetrifyPercent(Character c)
+            {
+                try
+                {
+                    if (c == null || c.data == null || _mPetrifyAmount == null) return 0;
+                    object raw = ReadMember(c.data, _mPetrifyAmount);
+                    if (raw == null) return 0;
+                    return Mathf.Clamp(Convert.ToInt32(raw), 0, 100);
+                }
+                catch
+                {
+                    return 0;
+                }
+            }
+
             public static Dictionary<string, float> ReadRawStatuses(Character c)
             {
                 try
                 {
                     EnsureProbed(c);
-                    if (c == null || c.refs == null || _mAfflictions == null || _mCurrentStatuses == null) return null;
-                    object aff = ReadMember(c.refs, _mAfflictions);
-                    float[] statuses = !IsUnityNull(aff) ? ReadMember(aff, _mCurrentStatuses) as float[] : null;
-                    if (statuses == null || statuses.Length == 0) return null;
-                    Dictionary<string, float> res = new Dictionary<string, float>(StringComparer.Ordinal);
-                    for (int i = 0; i < statuses.Length; i++)
+                    if (c == null) return null;
+                    float[] statuses = null;
+                    if (c.refs != null && _mAfflictions != null && _mCurrentStatuses != null)
                     {
-                        float v = Mathf.Clamp01(statuses[i]);
-                        if (v <= 0f) continue;
-                        string key = MapStatusKey(i);
-                        if (string.IsNullOrEmpty(key)) continue;
-                        float prev;
-                        res.TryGetValue(key, out prev);
-                        res[key] = Mathf.Clamp01(prev + v);
+                        object aff = ReadMember(c.refs, _mAfflictions);
+                        statuses = !IsUnityNull(aff) ? ReadMember(aff, _mCurrentStatuses) as float[] : null;
+                    }
+                    int petPct = ReadPetrifyPercent(c);
+                    if ((statuses == null || statuses.Length == 0) && petPct <= 0) return null;
+                    Dictionary<string, float> res = new Dictionary<string, float>(StringComparer.Ordinal);
+                    if (statuses != null)
+                    {
+                        for (int i = 0; i < statuses.Length; i++)
+                        {
+                            float v = Mathf.Clamp01(statuses[i]);
+                            if (v <= 0f) continue;
+                            string key = MapStatusKey(i);
+                            if (string.IsNullOrEmpty(key)) continue;
+                            float prev;
+                            res.TryGetValue(key, out prev);
+                            res[key] = Mathf.Clamp01(prev + v);
+                        }
+                    }
+                    if (petPct > 0)
+                    {
+                        float pet01 = petPct / 100f;
+                        float prevPet;
+                        res.TryGetValue("pet", out prevPet);
+                        res["pet"] = Mathf.Clamp01(Mathf.Max(prevPet, pet01));
                     }
                     return res;
                 }
@@ -960,6 +992,8 @@ namespace PeakCSR
                     // 体力每 5% 量化进事件指纹，避免微小抖动导致高频重推
                     sigBuilder.Append(mainPct / 5).Append(':').Append(extraPct / 5);
 
+                    bool petInSig = false;
+                    int prevPet = 0;
                     if (c.refs != null && _mAfflictions != null && _mCurrentStatuses != null)
                     {
                         object aff = ReadMember(c.refs, _mAfflictions);
@@ -974,9 +1008,28 @@ namespace PeakCSR
                                 if (string.IsNullOrEmpty(shortKey)) continue;
                                 if (affObj == null) affObj = new JObject();
                                 int prev = affObj[shortKey] != null ? affObj[shortKey].Value<int>() : 0;
-                                affObj[shortKey] = Mathf.Clamp(prev + pct, 0, 100);
+                                int merged = Mathf.Clamp(prev + pct, 0, 100);
+                                affObj[shortKey] = merged;
                                 sigBuilder.Append(',').Append(shortKey).Append('=').Append(pct / 5);
+                                if (shortKey == "pet")
+                                {
+                                    petInSig = true;
+                                    prevPet = merged;
+                                }
                             }
+                        }
+                    }
+
+                    // PEAK 3.20 中石化不写入 currentStatuses[13]，而是独立存储在 CharacterData.petrifyAmount (0..100)
+                    int petPct = ReadPetrifyPercent(c);
+                    if (petPct > 0)
+                    {
+                        if (affObj == null) affObj = new JObject();
+                        int finalPet = Mathf.Clamp(Mathf.Max(prevPet, petPct), 0, 100);
+                        affObj["pet"] = finalPet;
+                        if (!petInSig || finalPet > prevPet)
+                        {
+                            sigBuilder.Append(",pet=").Append(finalPet / 5);
                         }
                     }
 
@@ -994,9 +1047,19 @@ namespace PeakCSR
 
             private static string MapStatusKey(int index)
             {
-                if (_statusEnumNames != null && index >= 0 && index < _statusEnumNames.Length)
+                string rawName = null;
+                if (_statusEnumType != null && _statusEnumType.IsEnum)
                 {
-                    string name = _statusEnumNames[index].ToLowerInvariant();
+                    try { rawName = Enum.GetName(_statusEnumType, index); }
+                    catch { }
+                }
+                if (string.IsNullOrEmpty(rawName) && _statusEnumNames != null && index >= 0 && index < _statusEnumNames.Length)
+                {
+                    rawName = _statusEnumNames[index];
+                }
+                if (!string.IsNullOrEmpty(rawName))
+                {
+                    string name = rawName.ToLowerInvariant();
                     if (name.Contains("injur")) return "inj";
                     if (name.Contains("hung")) return "hun";
                     if (name.Contains("cold") || name.Contains("freez")) return "cld";
@@ -1012,7 +1075,6 @@ namespace PeakCSR
                     if (name.Contains("arrow")) return "arr";
                     if (name.Contains("petrif")) return "pet";
                     if (name.Contains("flytrap")) return "fly";
-                    return "";
                 }
                 // 兜底索引映射 (严格对齐 CharacterAfflictions.STATUSTYPE 0..14)
                 switch (index)

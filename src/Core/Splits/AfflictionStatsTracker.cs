@@ -93,7 +93,7 @@ namespace PeakCSR
             }
 
             // 已经完全清零 (不在 currentMap 中) 的旧键重置 prev=0, 下次再中招时能完整计入
-            if (_selfPrev.Count > currentMap.Count)
+            if (_selfPrev.Count > 0)
             {
                 List<string> cleared = null;
                 foreach (KeyValuePair<string, float> kv in _selfPrev)
